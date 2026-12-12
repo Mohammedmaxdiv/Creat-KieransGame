@@ -1,0 +1,104 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --karins-bg: #09090e;
+  --karins-surface: #12121b;
+  --karins-surface-elevated: #1a1a26;
+  --karins-gold: #d4af37;
+  --karins-gold-light: #f3d778;
+  --karins-violet-halo: rgba(124, 58, 237, 0.22);
+  --karins-border: rgba(212, 175, 55, 0.18);
+  font-family: "Tajawal", "Cairo", "Noto Sans Arabic", "Segoe UI", Tahoma, Arial, system-ui, -apple-system, sans-serif;
+}
+
+* {
+  box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
+}
+
+html,
+body,
+#root {
+  width: 100%;
+  height: 100%;
+  height: 100dvh;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  overscroll-behavior: none;
+  background-color: var(--karins-bg);
+  color: #f8fafc;
+}
+
+/* Custom sleek dark-gold scrollbars */
+.karins-scroll {
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-y: contain;
+}
+
+.karins-scroll::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+.karins-scroll::-webkit-scrollbar-track {
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.karins-scroll::-webkit-scrollbar-thumb {
+  background: rgba(212, 175, 55, 0.35);
+  border-radius: 9999px;
+}
+
+.karins-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(212, 175, 55, 0.65);
+}
+
+/* Custom gold range slider with comfortable mobile touch hitbox */
+input[type="range"].karins-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 28px;
+  padding: 10px 0;
+  background: transparent;
+  outline: none;
+  touch-action: pan-y;
+}
+
+input[type="range"].karins-slider::-webkit-slider-runnable-track {
+  height: 6px;
+  background: rgba(255, 255, 255, 0.12);
+  border-radius: 9999px;
+}
+
+input[type="range"].karins-slider::-moz-range-track {
+  height: 6px;
+  background: rgba(255, 255, 255, 0.12);
+  border-radius: 9999px;
+}
+
+input[type="range"].karins-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 22px;
+  height: 22px;
+  margin-top: -8px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, #f3d778 0%, #d4af37 100%);
+  border: 2px solid #09090e;
+  cursor: pointer;
+  box-shadow: 0 0 10px rgba(212, 175, 55, 0.45);
+}
+
+input[type="range"].karins-slider::-moz-range-thumb {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, #f3d778 0%, #d4af37 100%);
+  border: 2px solid #09090e;
+  cursor: pointer;
+  box-shadow: 0 0 10px rgba(212, 175, 55, 0.45);
+}

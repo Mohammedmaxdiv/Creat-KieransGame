@@ -1,0 +1,304 @@
+import React, {
+  forwardRef,
+  useEffect,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import { Canvas, useFrame, useThree } from '@react-three/fiber';
+import { OrbitControls } from '@react-three/drei';
+import * as THREE from 'three';
+import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { useCharacterStore } from '../store/characterStore';
+import { createPedestalTexture } from '../three/proceduralTextures';
+import { exportCharacterModel } from '../three/modelExporter';
+import { CharacterRig } from './CharacterRig';
+
+export interface Viewport3DHandle {
+  captureThumbnail: () => string;
+  exportModel: (format: 'glb' | 'vrm') => Promise<void>;
+}
+
+const isSoftwareWebGL = (): boolean => {
+  try {
+    const canvas = document.createElement('canvas');
+    const gl = canvas.getContext('webgl2') || canvas.getContext('webgl');
+    if (!gl) return true;
+    const ext = gl.getExtension('WEBGL_debug_renderer_info');
+    const rendererStr = ext
+      ? String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL))
+      : String(gl.getParameter(gl.RENDERER));
+    gl.getExtension('WEBGL_lose_context')?.loseContext();
+    return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(rendererStr);
+  } catch {
+    return false;
+  }
+};
+
+const StudioEnvironment: React.FC = () => {
+  const { gl, scene } = useThree();
+  useEffect(() => {
+    const pmrem = new THREE.PMREMGenerator(gl);
+    const envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    scene.environment = envTex;
+    return () => {
+      scene.environment = null;
+      envTex.dispose();
+      pmrem.dispose();
+    };
+  }, [gl, scene]);
+  return null;
+};
+
+const CameraRigController: React.FC<{
+  controlsRef: React.RefObject<OrbitControlsImpl | null>;
+  isSoftwareGl: boolean;
+}> = ({ controlsRef, isSoftwareGl }) => {
+  const cameraPreset = useCharacterStore((s) => s.cameraPreset);
+  const autoRotate = useCharacterStore((s) => s.autoRotate);
+  const height = useCharacterStore((s) => s.config.height);
+  const { camera, size } = useThree();
+
+  const transitionActiveRef = useRef(false);
+  const targetPosRef = useRef(new THREE.Vector3(0.18, 0.98, 3.25));
+  const targetLookRef = useRef(new THREE.Vector3(0, 0.88, 0));
+
+  useEffect(() => {
+    transitionActiveRef.current = true;
+    const aspect = size.height > 0 ? size.width / size.height : 1;
+    const portraitBoost = aspect < 0.95 ? THREE.MathUtils.clamp((0.95 - aspect) * 1.15, 0, 0.65) : 0;
+    const hScale = Math.max(0.9, height);
+
+    if (cameraPreset === 'face') {
+      const headY = 1.565 * height;
+      targetPosRef.current.set(0.04, headY + 0.01, 0.7 + portraitBoost * 0.28);
+      targetLookRef.current.set(0, headY, 0);
+    } else if (cameraPreset === 'back') {
+      targetPosRef.current.set(0.28, 0.98 * height, -(3.25 + portraitBoost) * hScale);
+      targetLookRef.current.set(0, 0.88 * height, 0);
+    } else {
+      targetPosRef.current.set(0.18, 0.98 * height, (3.25 + portraitBoost) * hScale);
+      targetLookRef.current.set(0, 0.88 * height, 0);
+    }
+  }, [cameraPreset, height, size.width, size.height]);
+
+  useFrame((_, delta) => {
+    const controls = controlsRef.current;
+    if (!controls) return;
+    if (transitionActiveRef.current) {
+      const dt = Math.min(delta, 0.05);
+      camera.position.x = THREE.MathUtils.damp(camera.position.x, targetPosRef.current.x, 7, dt);
+      camera.position.y = THREE.MathUtils.damp(camera.position.y, targetPosRef.current.y, 7, dt);
+      camera.position.z = THREE.MathUtils.damp(camera.position.z, targetPosRef.current.z, 7, dt);
+      controls.target.x = THREE.MathUtils.damp(controls.target.x, targetLookRef.current.x, 7, dt);
+      controls.target.y = THREE.MathUtils.damp(controls.target.y, targetLookRef.current.y, 7, dt);
+      controls.target.z = THREE.MathUtils.damp(controls.target.z, targetLookRef.current.z, 7, dt);
+      controls.update();
+
+      if (
+        camera.position.distanceTo(targetPosRef.current) < 0.01 &&
+        controls.target.distanceTo(targetLookRef.current) < 0.01
+      ) {
+        camera.position.copy(targetPosRef.current);
+        controls.target.copy(targetLookRef.current);
+        controls.update();
+        transitionActiveRef.current = false;
+      }
+    }
+  });
+
+  return (
+    <OrbitControls
+      ref={controlsRef}
+      target={[0, 0.88, 0]}
+      enableDamping={!isSoftwareGl}
+      dampingFactor={0.07}
+      enablePan={false}
+      autoRotate={autoRotate && !isSoftwareGl}
+      autoRotateSpeed={1.6}
+      minDistance={0.55}
+      maxDistance={5.2}
+      minPolarAngle={0.18}
+      maxPolarAngle={Math.PI * 0.52}
+      onStart={() => {
+        transitionActiveRef.current = false;
+      }}
+    />
+  );
+};
+
+const SceneBridge: React.FC<{
+  bridgeRef: React.MutableRefObject<{
+    gl: THREE.WebGLRenderer;
+    scene: THREE.Scene;
+    camera: THREE.Camera;
+  } | null>;
+}> = ({ bridgeRef }) => {
+  const { gl, scene, camera } = useThree();
+  useEffect(() => {
+    bridgeRef.current = { gl, scene, camera };
+  }, [gl, scene, camera, bridgeRef]);
+  return null;
+};
+
+const StudioPedestal: React.FC = () => {
+  const pedestalTexture = useMemo(() => createPedestalTexture(), []);
+  useEffect(() => {
+    return () => pedestalTexture.dispose();
+  }, [pedestalTexture]);
+
+  return (
+    <group position={[0, 0, 0]}>
+      {/* Main obsidian-gold pedestal disc */}
+      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.004, 0]} receiveShadow>
+        <circleGeometry args={[0.92, 48]} />
+        <meshStandardMaterial
+          map={pedestalTexture}
+          roughness={0.42}
+          metalness={0.35}
+        />
+      </mesh>
+      {/* Subtle metallic bevel rim */}
+      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.012, 0]}>
+        <ringGeometry args={[0.91, 0.96, 48]} />
+        <meshStandardMaterial color="#d4af37" metalness={0.85} roughness={0.25} />
+      </mesh>
+      {/* Soft contact shadow plane directly beneath character feet */}
+      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.002, 0]}>
+        <circleGeometry args={[0.38, 32]} />
+        <meshBasicMaterial color="#05030a" transparent opacity={0.45} depthWrite={false} />
+      </mesh>
+    </group>
+  );
+};
+
+export const Viewport3D = forwardRef<Viewport3DHandle>((_, ref) => {
+  const isSoftwareGl = useMemo(() => isSoftwareWebGL(), []);
+  const exportRootRef = useRef<THREE.Group | null>(null);
+  const isExportingRef = useRef(false);
+  const controlsRef = useRef<OrbitControlsImpl | null>(null);
+  const bridgeRef = useRef<{
+    gl: THREE.WebGLRenderer;
+    scene: THREE.Scene;
+    camera: THREE.Camera;
+  } | null>(null);
+
+  const [isLoading, setIsLoading] = useState(true);
+  const [contextLost, setContextLost] = useState(false);
+
+  useImperativeHandle(ref, () => ({
+    captureThumbnail: () => {
+      const bridge = bridgeRef.current;
+      if (!bridge) return '';
+      bridge.gl.render(bridge.scene, bridge.camera);
+      try {
+        return bridge.gl.domElement.toDataURL('image/jpeg', 0.85);
+      } catch {
+        return '';
+      }
+    },
+    exportModel: async (format: 'glb' | 'vrm') => {
+      if (!exportRootRef.current) {
+        throw new Error('لم يتم تحميل الشخصية بعد');
+      }
+      isExportingRef.current = true;
+      try {
+        const currentConfig = useCharacterStore.getState().config;
+        await exportCharacterModel(exportRootRef.current, format, currentConfig);
+      } finally {
+        isExportingRef.current = false;
+      }
+    },
+  }));
+
+  return (
+    <div className="relative w-full h-full overflow-hidden bg-[#09090e] touch-none select-none">
+      {/* Subtle Violet Studio Aura Backdrop */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0"
+        style={{
+          background:
+            'radial-gradient(circle at 50% 42%, rgba(124, 58, 237, 0.24) 0%, rgba(88, 28, 135, 0.12) 32%, rgba(9, 9, 14, 0.96) 72%)',
+        }}
+      />
+
+      {contextLost && (
+        <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-[#09090e]/95 text-center p-6">
+          <p className="text-lg font-semibold text-[#f3d778]">تمت استعادة سياق العرض ثلاثي الأبعاد</p>
+          <p className="mt-2 text-sm text-slate-300">يرجى الانتظار لحظة لإعادة تهيئة المشهد.</p>
+        </div>
+      )}
+
+      {isLoading && (
+        <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center">
+          <div className="rounded-xl border border-[#d4af37]/30 bg-[#12121b]/90 px-5 py-3 text-sm text-[#f3d778] shadow-lg">
+            جاري تجهيز الشخصية ثلاثية الأبعاد...
+          </div>
+        </div>
+      )}
+
+      <Canvas
+        shadows={!isSoftwareGl}
+        dpr={isSoftwareGl ? 1 : [1, 2]}
+        camera={{ position: [0.18, 0.98, 3.25], fov: 36, near: 0.1, far: 40 }}
+        gl={{
+          preserveDrawingBuffer: true,
+          antialias: !isSoftwareGl,
+          alpha: true,
+          powerPreference: 'high-performance',
+          toneMapping: THREE.ACESFilmicToneMapping,
+          toneMappingExposure: 1.08,
+        }}
+        onCreated={({ gl }) => {
+          gl.outputColorSpace = THREE.SRGBColorSpace;
+          const dom = gl.domElement;
+          dom.addEventListener('webglcontextlost', (e) => {
+            e.preventDefault();
+            setContextLost(true);
+          });
+          dom.addEventListener('webglcontextrestored', () => {
+            setContextLost(false);
+          });
+        }}
+      >
+        <fog attach="fog" args={['#09090e', 6, 16]} />
+        <StudioEnvironment />
+
+        {/* Three-Point Studio Lighting + Violet Rim Aura */}
+        <hemisphereLight args={['#c4b5fd', '#1a1625', 0.65]} />
+        <directionalLight
+          position={[2.8, 4.2, 3.2]}
+          intensity={1.75}
+          color="#fff6e0"
+          castShadow={!isSoftwareGl}
+          shadow-mapSize-width={1024}
+          shadow-mapSize-height={1024}
+          shadow-bias={-0.0005}
+          shadow-normalBias={0.02}
+          shadow-camera-left={-1.6}
+          shadow-camera-right={1.6}
+          shadow-camera-top={2.2}
+          shadow-camera-bottom={-0.4}
+        />
+        <directionalLight position={[-3.0, 2.2, 1.8]} intensity={0.75} color="#e2e8f0" />
+        {/* Violet Aura Rim Light behind character */}
+        <pointLight position={[0, 1.45, -1.65]} intensity={4.2} distance={5} color="#8b5cf6" />
+        <directionalLight position={[0, 2.6, -2.5]} intensity={1.35} color="#a78bfa" />
+
+        <StudioPedestal />
+        <CharacterRig
+          exportRootRef={exportRootRef}
+          isExportingRef={isExportingRef}
+          onLoadingChange={setIsLoading}
+        />
+        <CameraRigController controlsRef={controlsRef} isSoftwareGl={isSoftwareGl} />
+        <SceneBridge bridgeRef={bridgeRef} />
+      </Canvas>
+    </div>
+  );
+});
+
+Viewport3D.displayName = 'Viewport3D';

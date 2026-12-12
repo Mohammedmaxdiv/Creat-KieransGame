@@ -1,0 +1,6 @@
+{
+  "name": "KARINS - مصمم الشخصيات",
+  "description": "تطبيق تصميم شخصيات أنمي ثلاثية الأبعاد للعبة KARINS يعمل أوفلاين بالكامل مع دعم VRM و GLB.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

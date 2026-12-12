@@ -1,0 +1,978 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useFrame } from '@react-three/fiber';
+import * as THREE from 'three';
+import { GLTFLoader } from 'three-stdlib';
+import { VRM, VRMHumanBoneName, VRMLoaderPlugin } from '@pixiv/three-vrm';
+import { BASE_MODELS, BODY_PRESETS } from '../data/catalogs';
+import { useCharacterStore } from '../store/characterStore';
+import { createAnimeEyeTexture } from '../three/proceduralTextures';
+import {
+  buildAccessoryGroups,
+  buildHairGroup,
+  buildOutfitGroups,
+} from '../three/characterParts';
+
+interface CharacterRigProps {
+  exportRootRef: React.MutableRefObject<THREE.Group | null>;
+  isExportingRef: React.MutableRefObject<boolean>;
+  onLoadingChange?: (loading: boolean) => void;
+}
+
+type BoneMap = Partial<Record<VRMHumanBoneName, THREE.Object3D>>;
+
+const CUSTOM_ATTACHMENT_NAMES = new Set([
+  'CustomHairGroup',
+  'CustomOutfitSpine',
+  'CustomOutfitChest',
+  'CustomOutfitHips',
+  'CustomOutfitLArm',
+  'CustomOutfitRArm',
+  'CustomOutfitLForearm',
+  'CustomOutfitRForearm',
+  'CustomOutfitLThigh',
+  'CustomOutfitRThigh',
+  'CustomHeadAccessories',
+  'CustomNeckAccessories',
+]);
+
+function resolveBones(root: THREE.Object3D, vrm: VRM | null): BoneMap {
+  const names: VRMHumanBoneName[] = [
+    'hips',
+    'spine',
+    'chest',
+    'neck',
+    'head',
+    'leftEye',
+    'rightEye',
+    'leftShoulder',
+    'leftUpperArm',
+    'leftLowerArm',
+    'leftHand',
+    'rightShoulder',
+    'rightUpperArm',
+    'rightLowerArm',
+    'rightHand',
+    'leftUpperLeg',
+    'leftLowerLeg',
+    'leftFoot',
+    'rightUpperLeg',
+    'rightLowerLeg',
+    'rightFoot',
+  ];
+  const map: BoneMap = {};
+  for (const name of names) {
+    let bone: THREE.Object3D | null | undefined = null;
+    if (vrm?.humanoid) {
+      bone =
+        vrm.humanoid.getRawBoneNode(name) ||
+        vrm.humanoid.getNormalizedBoneNode(name);
+    }
+    if (!bone) {
+      bone = root.getObjectByName(name) ?? null;
+    }
+    if (bone) {
+      map[name] = bone;
+    }
+  }
+  return map;
+}
+
+function setMorphByName(
+  root: THREE.Object3D,
+  meshName: string | null,
+  targetName: string,
+  value: number,
+) {
+  root.traverse((obj) => {
+    if (!(obj instanceof THREE.Mesh)) return;
+    if (meshName && obj.name !== meshName) return;
+    const dict = obj.morphTargetDictionary;
+    const infl = obj.morphTargetInfluences;
+    if (dict && infl && targetName in dict) {
+      infl[dict[targetName]] = value;
+    }
+  });
+}
+
+function disposeObjectTexturesAndGeoms(root: THREE.Object3D) {
+  const disposedTextures = new Set<THREE.Texture>();
+  root.traverse((obj) => {
+    if (obj instanceof THREE.Mesh) {
+      obj.geometry.dispose();
+      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+      mats.forEach((m) => {
+        if (m instanceof THREE.MeshStandardMaterial || m instanceof THREE.MeshPhysicalMaterial) {
+          for (const tex of [m.map, m.bumpMap, m.normalMap, m.roughnessMap]) {
+            if (tex && !disposedTextures.has(tex)) {
+              disposedTextures.add(tex);
+              tex.dispose();
+            }
+          }
+        }
+        m.dispose();
+      });
+    }
+  });
+}
+
+function clearGroupChildren(parent: THREE.Object3D | undefined, tagName: string) {
+  if (!parent) return;
+  const toRemove = parent.children.filter((c) => c.name === tagName);
+  toRemove.forEach((child) => {
+    parent.remove(child);
+    disposeObjectTexturesAndGeoms(child);
+  });
+}
+
+function stripExportedCustomAttachments(sceneRoot: THREE.Object3D) {
+  const found: THREE.Object3D[] = [];
+  sceneRoot.traverse((obj) => {
+    if (CUSTOM_ATTACHMENT_NAMES.has(obj.name)) {
+      found.push(obj);
+    }
+  });
+  found.forEach((obj) => {
+    obj.parent?.remove(obj);
+    disposeObjectTexturesAndGeoms(obj);
+  });
+}
+
+interface CachedSceneData {
+  vrm: VRM | null;
+  sceneRoot: THREE.Object3D;
+  bones: BoneMap;
+}
+const MODEL_CACHE = new Map<string, CachedSceneData>();
+
+export const CharacterRig: React.FC<CharacterRigProps> = ({
+  exportRootRef,
+  isExportingRef,
+  onLoadingChange,
+}) => {
+  const config = useCharacterStore((s) => s.config);
+  const customModelUrl = useCharacterStore((s) => s.customModelUrl);
+  const isTestingMotion = useCharacterStore((s) => s.isTestingMotion);
+  const testMotion = useCharacterStore((s) => s.testMotion);
+
+  const [loadedScene, setLoadedScene] = useState<THREE.Object3D | null>(null);
+  const vrmRef = useRef<VRM | null>(null);
+  const bonesRef = useRef<BoneMap>({});
+  const blinkTimerRef = useRef(0);
+  const blinkPhaseRef = useRef(0);
+  const hydratedCustomUrlRef = useRef<string | null>(null);
+
+  const modelUrl = useMemo(() => {
+    if (customModelUrl) return customModelUrl;
+    const found = BASE_MODELS.find((m) => m.id === config.baseModelId);
+    return found ? found.url : BASE_MODELS[0].url;
+  }, [config.baseModelId, customModelUrl]);
+
+  // Load local VRM / GLB model + extract KARINS DNA if exported earlier from KARINS
+  useEffect(() => {
+    let active = true;
+
+    // Fast instant path: If already cached in memory, restore immediately (<10ms)
+    if (MODEL_CACHE.has(modelUrl) && !customModelUrl) {
+      const cached = MODEL_CACHE.get(modelUrl)!;
+      vrmRef.current = cached.vrm;
+      bonesRef.current = cached.bones;
+      setLoadedScene(cached.sceneRoot);
+      onLoadingChange?.(false);
+      return;
+    }
+
+    onLoadingChange?.(true);
+
+    const loader = new GLTFLoader();
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    loader.register((parser) => new VRMLoaderPlugin(parser as any) as any);
+
+    loader.load(
+      modelUrl,
+      (gltf) => {
+        if (!active) return;
+        const vrm = (gltf.userData?.vrm as VRM | undefined) ?? null;
+        const sceneRoot = vrm ? vrm.scene : gltf.scene;
+
+        // If user imported a previously exported KARINS .vrm/.glb, strip baked procedural meshes & hydrate DNA
+        if (customModelUrl) {
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          const json = (gltf.parser as any)?.json;
+          const karinsDna =
+            json?.asset?.extras?.karins?.config ??
+            json?.asset?.extras?.karins ??
+            json?.scenes?.[0]?.extras?.karins;
+          if (karinsDna && typeof karinsDna === 'object') {
+            stripExportedCustomAttachments(sceneRoot);
+            if (hydratedCustomUrlRef.current !== customModelUrl) {
+              hydratedCustomUrlRef.current = customModelUrl;
+              useCharacterStore.getState().loadImportedDna(karinsDna);
+            }
+          }
+        } else {
+          hydratedCustomUrlRef.current = null;
+        }
+
+        sceneRoot.traverse((obj) => {
+          // Completely hide/remove eyelashes ("أزل الرموش لأنها تجعل حتى الشخصية الولد تبقى بنت")
+          if (
+            obj.name === 'LashesNode' ||
+            obj.name === 'LashesMesh' ||
+            obj.name === 'lashes' ||
+            obj.name.toLowerCase().includes('lash')
+          ) {
+            obj.visible = false;
+          }
+          if (obj instanceof THREE.Mesh) {
+            obj.castShadow = true;
+            obj.receiveShadow = true;
+          }
+        });
+
+        const bones = resolveBones(sceneRoot, vrm);
+        vrmRef.current = vrm;
+        bonesRef.current = bones;
+
+        if (!customModelUrl) {
+          MODEL_CACHE.set(modelUrl, { vrm, sceneRoot, bones });
+        }
+
+        setLoadedScene(sceneRoot);
+        onLoadingChange?.(false);
+      },
+      undefined,
+      (err) => {
+        console.error('Failed to load model:', err);
+        if (active) onLoadingChange?.(false);
+      },
+    );
+
+    return () => {
+      active = false;
+    };
+  }, [modelUrl, customModelUrl, onLoadingChange]);
+
+  const eyeTexture = useMemo(() => createAnimeEyeTexture(config.eyeColor), [config.eyeColor]);
+  useEffect(() => {
+    return () => {
+      eyeTexture.dispose();
+    };
+  }, [eyeTexture]);
+
+  // Apply materials & lower-body mesh visibility (skin, eyes, lashes, brows, mouth, trousers, shorts, boots/shoes)
+  useEffect(() => {
+    if (!loadedScene) return;
+
+    const showTrousers =
+      config.pantsStyle === 'slim' ||
+      config.pantsStyle === 'relaxed' ||
+      config.pantsStyle === 'cargo';
+    const showShorts = config.pantsStyle === 'shorts' || config.pantsStyle === 'skirt';
+
+    loadedScene.traverse((obj) => {
+      if (
+        obj.name === 'LashesNode' ||
+        obj.name === 'LashesMesh' ||
+        obj.name === 'lashes' ||
+        obj.name.toLowerCase().includes('lash')
+      ) {
+        obj.visible = false;
+        return;
+      }
+
+      if (!(obj instanceof THREE.Mesh)) return;
+
+      if (obj.name === 'TrousersNode' || obj.name === 'TrousersMesh') {
+        obj.visible = showTrousers;
+      } else if (obj.name === 'ShortsNode' || obj.name === 'ShortsMesh') {
+        obj.visible = showShorts;
+      } else if (obj.name === 'TallBootsNode' || obj.name === 'TallBootsMesh') {
+        obj.visible = config.shoesStyle === 'tall';
+      } else if (obj.name === 'LowShoesNode' || obj.name === 'LowShoesMesh') {
+        obj.visible = config.shoesStyle === 'low';
+      }
+
+      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+      mats.forEach((mat) => {
+        if (!(mat instanceof THREE.MeshStandardMaterial) && !(mat instanceof THREE.MeshPhysicalMaterial)) {
+          return;
+        }
+        if (mat.name === 'SkinMat') {
+          mat.color.set(config.skinColor);
+          mat.roughness = 0.54;
+          mat.metalness = 0.02;
+          mat.vertexColors = Boolean(obj.geometry.getAttribute('color'));
+          mat.needsUpdate = true;
+        } else if (mat.name === 'EyeMat') {
+          mat.color.set('#ffffff');
+          mat.map = eyeTexture;
+          mat.transparent = true;
+          mat.alphaTest = 0.16;
+          mat.depthWrite = true;
+          mat.roughness = 0.14;
+          mat.needsUpdate = true;
+        } else if (mat.name === 'BrowMat') {
+          mat.color.set(config.hairColor).multiplyScalar(0.72);
+        } else if (mat.name === 'LashMat') {
+          mat.color.set(config.hairColor).lerp(new THREE.Color('#0c0912'), 0.78);
+          mat.roughness = 0.45;
+        } else if (mat.name === 'MouthMat') {
+          mat.color.set('#a8595f');
+          mat.roughness = 0.42;
+        } else if (mat.name === 'OutfitMat') {
+          mat.color.set(config.outfitColor);
+          mat.roughness = 0.48;
+        } else if (mat.name === 'AccentMat') {
+          mat.color.set(config.outfitAccentColor);
+          mat.metalness = 0.78;
+          mat.roughness = 0.24;
+        } else if (mat.name === 'TrousersMat') {
+          mat.color.set(config.pantsColor);
+          mat.roughness = 0.6;
+          mat.metalness = 0.05;
+          mat.vertexColors = Boolean(obj.geometry.getAttribute('color'));
+          mat.needsUpdate = true;
+        } else if (mat.name === 'BootsMat') {
+          mat.color.set(config.shoesColor);
+          mat.roughness = 0.42;
+          mat.metalness = 0.16;
+          mat.vertexColors = Boolean(obj.geometry.getAttribute('color'));
+          mat.needsUpdate = true;
+        }
+      });
+    });
+
+    const wideVal =
+      config.pantsStyle === 'relaxed' ? 0.95 : config.pantsStyle === 'cargo' ? 0.7 : 0.0;
+    setMorphByName(loadedScene, 'TrousersMesh', 'pantsWide', wideVal);
+  }, [
+    loadedScene,
+    config.skinColor,
+    config.hairColor,
+    config.outfitColor,
+    config.outfitAccentColor,
+    config.pantsColor,
+    config.shoesColor,
+    config.pantsStyle,
+    config.shoesStyle,
+    eyeTexture,
+  ]);
+
+  // Apply ZERO-SHEAR proportion morphs (pure unit bone scale except uniform headSize + root height!)
+  useEffect(() => {
+    if (!loadedScene) return;
+    const bones = bonesRef.current;
+    const preset = BODY_PRESETS.find((p) => p.id === config.bodyPreset) ?? BODY_PRESETS[1];
+
+    // Uniform root height scale (100% shear-free in Unity / Godot / Blender / Three.js!)
+    loadedScene.scale.setScalar(config.height);
+
+    // Keep all articulated skeleton bones strictly at unit (1,1,1) scale to guarantee ZERO bending shear!
+    const unitScaleBones: (THREE.Object3D | undefined)[] = [
+      bones.hips,
+      bones.spine,
+      bones.chest,
+      bones.neck,
+      bones.leftShoulder,
+      bones.leftUpperArm,
+      bones.leftLowerArm,
+      bones.leftHand,
+      bones.rightShoulder,
+      bones.rightUpperArm,
+      bones.rightLowerArm,
+      bones.rightHand,
+      bones.leftUpperLeg,
+      bones.leftLowerLeg,
+      bones.leftFoot,
+      bones.rightUpperLeg,
+      bones.rightLowerLeg,
+      bones.rightFoot,
+    ];
+    for (const b of unitScaleBones) {
+      if (b) b.scale.set(1, 1, 1);
+    }
+
+    if (bones.head) {
+      bones.head.scale.setScalar(config.headSize);
+      // Natural neck length adjust via subtle translation within overlap (never disconnects!)
+      bones.head.position.y = 0.065 + (config.neckLength - 1) * 0.022;
+    }
+
+    // Body proportion morph targets across TorsoMesh, TrousersMesh, ShortsMesh, Boots
+    const shoulderBroad = (config.shoulderWidth - 1) * 1.4;
+    const chestFull = (config.chestScale - 1) * 1.4;
+    const waistSlim = (config.waistWidth - 1) * 1.4;
+    const hipsBroad = (config.hipsWidth - 1) * 1.4;
+    const limbThick = (config.limbThickness - 1) * 1.4;
+    const neckThick = (config.neckThickness - 1) * 1.4;
+    const handScale = (config.handSize - 1) * 1.4;
+    const footScale = (config.footSize - 1) * 1.4;
+
+    setMorphByName(loadedScene, null, 'bodyWeight', config.weight);
+    setMorphByName(loadedScene, null, 'bodyMuscle', preset.muscle);
+    setMorphByName(loadedScene, null, 'shoulderBroad', shoulderBroad);
+    setMorphByName(loadedScene, null, 'chestFull', chestFull);
+    setMorphByName(loadedScene, null, 'waistSlim', waistSlim);
+    setMorphByName(loadedScene, null, 'hipsBroad', hipsBroad);
+    setMorphByName(loadedScene, null, 'limbThick', limbThick);
+    setMorphByName(loadedScene, null, 'neckThick', neckThick);
+    setMorphByName(loadedScene, null, 'handScale', handScale);
+    setMorphByName(loadedScene, null, 'footScale', footScale);
+
+    // Head & Facial Feature Morphs (shape, skull width/height, jaw width, nose size, sculpted ears)
+    setMorphByName(loadedScene, 'HeadMesh', 'faceRound', config.faceShape === 'round' ? 1 : 0);
+    setMorphByName(loadedScene, 'HeadMesh', 'faceSharp', config.faceShape === 'sharp' ? 1 : 0);
+    setMorphByName(loadedScene, 'HeadMesh', 'faceOval', config.faceShape === 'oval' ? 1 : 0);
+    setMorphByName(loadedScene, 'HeadMesh', 'faceHeart', config.faceShape === 'heart' ? 1 : 0);
+    setMorphByName(loadedScene, 'HeadMesh', 'headWidth', (config.headWidth - 1) * 1.4);
+    setMorphByName(loadedScene, 'HeadMesh', 'headHeight', (config.headHeight - 1) * 1.4);
+    setMorphByName(loadedScene, 'HeadMesh', 'jawSharp', (1 - config.jawWidth) * 1.4);
+    setMorphByName(loadedScene, 'HeadMesh', 'noseSize', (config.noseSize - 1) * 1.4);
+    setMorphByName(loadedScene, 'HeadMesh', 'earSize', (config.earSize - 1) * 1.4);
+
+    // Individual Left & Right Eye Sizing + Unified Size + Eye Spacing & Vertical Height + Lashes Sync
+    const leftEyeDelta = (config.leftEyeSize - 1) * 1.45;
+    const rightEyeDelta = (config.rightEyeSize - 1) * 1.45;
+    const leftCombinedEye = THREE.MathUtils.clamp(config.eyeSize + leftEyeDelta, -0.45, 1.55);
+    const rightCombinedEye = THREE.MathUtils.clamp(config.eyeSize + rightEyeDelta, -0.45, 1.55);
+
+    setMorphByName(loadedScene, 'LeftEyeMesh', 'eyeSize', leftCombinedEye);
+    setMorphByName(loadedScene, 'RightEyeMesh', 'eyeSize', rightCombinedEye);
+    setMorphByName(loadedScene, 'EyesMesh', 'eyeSize', config.eyeSize);
+
+    setMorphByName(loadedScene, 'LashesMesh', 'eyeSize', config.eyeSize);
+    setMorphByName(loadedScene, 'LashesMesh', 'leftEyeScale', leftEyeDelta);
+    setMorphByName(loadedScene, 'LashesMesh', 'rightEyeScale', rightEyeDelta);
+
+    for (const mesh of ['LeftEyeMesh', 'RightEyeMesh', 'LashesMesh', 'BrowsMesh', 'EyesMesh']) {
+      setMorphByName(loadedScene, mesh, 'eyeSpacing', config.eyeSpacing);
+      setMorphByName(loadedScene, mesh, 'eyeHeight', config.eyeHeight);
+    }
+
+    // Expressions
+    const happyVal = config.eyeExpression === 'happy' ? config.eyeExpressionIntensity : 0;
+    const angryVal = config.eyeExpression === 'angry' ? config.eyeExpressionIntensity : 0;
+    const sadVal = config.eyeExpression === 'sad' ? config.eyeExpressionIntensity : 0;
+    const winkVal = config.eyeExpression === 'wink' ? config.eyeExpressionIntensity : 0;
+
+    const vrm = vrmRef.current;
+    if (vrm?.expressionManager) {
+      vrm.expressionManager.setValue('happy', happyVal);
+      vrm.expressionManager.setValue('angry', angryVal);
+      vrm.expressionManager.setValue('sad', sadVal);
+      vrm.expressionManager.setValue('blinkRight', winkVal);
+      vrm.expressionManager.setValue(
+        'aa',
+        config.mouthExpression === 'open' ? config.mouthExpressionIntensity : 0,
+      );
+    }
+
+    for (const mesh of ['LeftEyeMesh', 'RightEyeMesh', 'LashesMesh', 'EyesMesh']) {
+      setMorphByName(loadedScene, mesh, 'eyeHappy', happyVal);
+      setMorphByName(loadedScene, mesh, 'eyeAngry', angryVal);
+      setMorphByName(loadedScene, mesh, 'eyeSad', sadVal);
+    }
+    setMorphByName(loadedScene, 'LeftEyeMesh', 'eyeBlink', 0);
+    setMorphByName(loadedScene, 'RightEyeMesh', 'eyeBlink', winkVal);
+    setMorphByName(loadedScene, 'EyesMesh', 'eyeBlink', winkVal);
+    setMorphByName(loadedScene, 'LashesMesh', 'eyeBlink', 0);
+    setMorphByName(loadedScene, 'LashesMesh', 'eyeBlinkLeft', 0);
+    setMorphByName(loadedScene, 'LashesMesh', 'eyeBlinkRight', winkVal);
+
+    setMorphByName(
+      loadedScene,
+      'MouthMesh',
+      'mouthSmile',
+      config.mouthExpression === 'smile' ? config.mouthExpressionIntensity : 0,
+    );
+    setMorphByName(
+      loadedScene,
+      'MouthMesh',
+      'mouthOpen',
+      config.mouthExpression === 'open' ? config.mouthExpressionIntensity : 0,
+    );
+    setMorphByName(
+      loadedScene,
+      'MouthMesh',
+      'mouthFrown',
+      config.mouthExpression === 'frown' ? config.mouthExpressionIntensity : 0,
+    );
+    setMorphByName(loadedScene, 'MouthMesh', 'mouthWidth', (config.mouthWidth - 1) * 1.4);
+
+    setMorphByName(
+      loadedScene,
+      'BrowsMesh',
+      'browHappy',
+      config.browExpression === 'happy' ? config.browExpressionIntensity : 0,
+    );
+    setMorphByName(
+      loadedScene,
+      'BrowsMesh',
+      'browAngry',
+      config.browExpression === 'angry' ? config.browExpressionIntensity : 0,
+    );
+    setMorphByName(
+      loadedScene,
+      'BrowsMesh',
+      'browSad',
+      config.browExpression === 'sad' ? config.browExpressionIntensity : 0,
+    );
+    setMorphByName(
+      loadedScene,
+      'BrowsMesh',
+      'browSurprised',
+      config.browExpression === 'surprised' ? config.browExpressionIntensity : 0,
+    );
+  }, [loadedScene, config]);
+
+  // Attach dense fitted Hair + Bangs to Head bone (and match skull width/height morphs cleanly!)
+  useEffect(() => {
+    if (!loadedScene) return;
+    const head = bonesRef.current.head || loadedScene;
+    clearGroupChildren(head, 'CustomHairGroup');
+    const hairGroup = buildHairGroup({
+      styleId: config.hairStyle,
+      bangsStyle: config.bangsStyle,
+      hairColor: config.hairColor,
+      hairLength: config.hairLength,
+      bangsLength: config.bangsLength,
+      hairVolume: config.hairVolume,
+      hairSheen: config.hairSheen,
+      hairMessiness: config.hairMessiness,
+      showAhoge: config.showAhoge,
+      showFlyaways: config.showFlyaways,
+    });
+    const sx = 1 + (config.headWidth - 1) * 0.308;
+    const sy = 1 + (config.headHeight - 1) * 0.308;
+    hairGroup.scale.set(sx, sy, 1);
+    hairGroup.position.set(0, 0.115 * (1 - sy), 0);
+    head.add(hairGroup);
+  }, [
+    loadedScene,
+    config.hairStyle,
+    config.bangsStyle,
+    config.hairColor,
+    config.hairLength,
+    config.bangsLength,
+    config.hairVolume,
+    config.hairSheen,
+    config.hairMessiness,
+    config.showAhoge,
+    config.showFlyaways,
+    config.headWidth,
+    config.headHeight,
+  ]);
+
+  // Attach zero-clipping modular Outfit, Sleeves, Harness, Cargo pockets & Skirt
+  useEffect(() => {
+    if (!loadedScene) return;
+    const bones = bonesRef.current;
+    const preset = BODY_PRESETS.find((p) => p.id === config.bodyPreset) ?? BODY_PRESETS[1];
+
+    const spine = bones.spine || loadedScene;
+    const chest = bones.chest || spine;
+    const hips = bones.hips || loadedScene;
+    const lArm = bones.leftUpperArm;
+    const rArm = bones.rightUpperArm;
+    const lForearm = bones.leftLowerArm;
+    const rForearm = bones.rightLowerArm;
+    const lThigh = bones.leftUpperLeg;
+    const rThigh = bones.rightUpperLeg;
+
+    clearGroupChildren(spine, 'CustomOutfitSpine');
+    clearGroupChildren(chest, 'CustomOutfitChest');
+    clearGroupChildren(hips, 'CustomOutfitHips');
+    clearGroupChildren(lArm, 'CustomOutfitLArm');
+    clearGroupChildren(rArm, 'CustomOutfitRArm');
+    clearGroupChildren(lForearm, 'CustomOutfitLForearm');
+    clearGroupChildren(rForearm, 'CustomOutfitRForearm');
+    clearGroupChildren(lThigh, 'CustomOutfitLThigh');
+    clearGroupChildren(rThigh, 'CustomOutfitRThigh');
+
+    const outfit = buildOutfitGroups({
+      outfitId: config.outfitId,
+      outfitColor: config.outfitColor,
+      accentColor: config.outfitAccentColor,
+      pantsColor: config.pantsColor,
+      pantsStyle: config.pantsStyle,
+      sleeveStyle: config.sleeveStyle,
+      showHarness: config.showHarness,
+      gender: config.gender,
+      fit: {
+        weight: config.weight,
+        muscle: preset.muscle,
+        shoulderWidth: config.shoulderWidth,
+        chestScale: config.chestScale,
+        waistWidth: config.waistWidth,
+        hipsWidth: config.hipsWidth,
+        limbThickness: config.limbThickness,
+      },
+    });
+    spine.add(outfit.spine);
+    chest.add(outfit.chest);
+    hips.add(outfit.hips);
+    if (lArm) lArm.add(outfit.leftArm);
+    if (rArm) rArm.add(outfit.rightArm);
+    if (lForearm) lForearm.add(outfit.leftForearm);
+    if (rForearm) rForearm.add(outfit.rightForearm);
+    if (lThigh) lThigh.add(outfit.leftThigh);
+    if (rThigh) rThigh.add(outfit.rightThigh);
+  }, [
+    loadedScene,
+    config.outfitId,
+    config.outfitColor,
+    config.outfitAccentColor,
+    config.pantsColor,
+    config.pantsStyle,
+    config.sleeveStyle,
+    config.showHarness,
+    config.gender,
+    config.bodyPreset,
+    config.weight,
+    config.shoulderWidth,
+    config.chestScale,
+    config.waistWidth,
+    config.hipsWidth,
+    config.limbThickness,
+  ]);
+
+  // Attach Accessories (glasses, hat, headphones, scarf) synced with head/neck proportions
+  useEffect(() => {
+    if (!loadedScene) return;
+    const bones = bonesRef.current;
+    const head = bones.head || loadedScene;
+    const chest = bones.chest || bones.spine || loadedScene;
+
+    clearGroupChildren(head, 'CustomHeadAccessories');
+    clearGroupChildren(chest, 'CustomNeckAccessories');
+
+    const { headAccessories, neckAccessories } = buildAccessoryGroups(
+      config.accessories,
+      config.outfitAccentColor,
+    );
+    const sx = 1 + (config.headWidth - 1) * 0.308;
+    const sy = 1 + (config.headHeight - 1) * 0.308;
+    headAccessories.scale.set(sx, sy, 1);
+    headAccessories.position.set(0, 0.115 * (1 - sy), 0);
+
+    const nThick = 1 + (config.neckThickness - 1) * 0.25;
+    neckAccessories.scale.set(nThick, 1, nThick);
+
+    head.add(headAccessories);
+    chest.add(neckAccessories);
+  }, [
+    loadedScene,
+    config.accessories,
+    config.outfitAccentColor,
+    config.headWidth,
+    config.headHeight,
+    config.neckThickness,
+  ]);
+
+  // Full 29-DOF smooth real-time bone articulation, breathing, wave motion, and blinking
+  useFrame((state, delta) => {
+    if (isExportingRef.current || !loadedScene) return;
+
+    const dt = Math.min(delta, 0.05);
+    const t = state.clock.elapsedTime;
+    const bones = bonesRef.current;
+
+    if (vrmRef.current) {
+      vrmRef.current.update(dt);
+    }
+
+    const j = config.joints;
+    const sway = Math.sin(t * 1.4) * 0.012;
+    const waveOsc = config.pose === 'wave' ? Math.sin(t * 5.0) * 0.16 : 0;
+
+    let motionHipsY = 0;
+    let motionSpinePitch = 0;
+    let motionSpineYaw = 0;
+    let motionLUpperLegX = 0;
+    let motionRUpperLegX = 0;
+    let motionLLowerLegX = 0;
+    let motionRLowerLegX = 0;
+    let motionLUpperArmX = 0;
+    let motionRUpperArmX = 0;
+    let motionLLowerArmX = 0;
+    let motionRLowerArmX = 0;
+
+    if (isTestingMotion) {
+      if (testMotion === 'walk') {
+        const wt = t * 4.6;
+        motionHipsY = Math.sin(wt * 2) * 0.018;
+        motionSpineYaw = Math.sin(wt) * 0.06;
+        motionLUpperLegX = Math.sin(wt) * 0.48;
+        motionRUpperLegX = -Math.sin(wt) * 0.48;
+        motionLLowerLegX = Math.max(0, -Math.sin(wt) * 0.65);
+        motionRLowerLegX = Math.max(0, Math.sin(wt) * 0.65);
+        motionLUpperArmX = -Math.sin(wt) * 0.45;
+        motionRUpperArmX = Math.sin(wt) * 0.45;
+        motionLLowerArmX = -0.3;
+        motionRLowerArmX = -0.3;
+      } else if (testMotion === 'run') {
+        const rt = t * 7.8;
+        motionHipsY = Math.abs(Math.sin(rt)) * 0.042;
+        motionSpinePitch = 0.22;
+        motionSpineYaw = Math.sin(rt) * 0.09;
+        motionLUpperLegX = Math.sin(rt) * 0.95;
+        motionRUpperLegX = -Math.sin(rt) * 0.95;
+        motionLLowerLegX = Math.max(0, -Math.sin(rt) * 1.35);
+        motionRLowerLegX = Math.max(0, Math.sin(rt) * 1.35);
+        motionLUpperArmX = -Math.sin(rt) * 0.85;
+        motionRUpperArmX = Math.sin(rt) * 0.85;
+        motionLLowerArmX = -1.15;
+        motionRLowerArmX = -1.15;
+      } else if (testMotion === 'jump') {
+        const jt = (t * 2.2) % (Math.PI * 2);
+        const inAir = Math.sin(jt);
+        if (inAir > 0) {
+          motionHipsY = inAir * 0.28;
+          motionLUpperLegX = 0.45;
+          motionRUpperLegX = 0.45;
+          motionLLowerLegX = 0.95;
+          motionRLowerLegX = 0.95;
+          motionLUpperArmX = -1.1;
+          motionRUpperArmX = -1.1;
+        } else {
+          motionHipsY = inAir * 0.08;
+          motionLLowerLegX = -inAir * 0.45;
+          motionRLowerLegX = -inAir * 0.45;
+        }
+      } else if (testMotion === 'spin') {
+        loadedScene.rotation.y = (t * 2.5) % (Math.PI * 2);
+        motionLUpperArmX = -0.35;
+        motionRUpperArmX = -0.35;
+        motionHipsY = Math.sin(t * 5) * 0.01;
+      } else if (testMotion === 'wave') {
+        motionRUpperArmX = -1.6;
+        motionLUpperArmX = 0.1;
+        motionSpineYaw = Math.sin(t * 1.5) * 0.05;
+      } else if (testMotion === 'dance') {
+        const dt2 = t * 4.2;
+        motionHipsY = Math.abs(Math.sin(dt2 * 2)) * 0.025;
+        motionSpineYaw = Math.sin(dt2) * 0.18;
+        motionLUpperArmX = Math.sin(dt2) * 0.65;
+        motionRUpperArmX = -Math.cos(dt2) * 0.65;
+        motionLLowerArmX = -0.7;
+        motionRLowerArmX = -0.7;
+        motionLUpperLegX = Math.sin(dt2) * 0.3;
+        motionRUpperLegX = -Math.sin(dt2) * 0.3;
+      }
+    } else if (testMotion !== 'spin') {
+      loadedScene.rotation.y = 0;
+    }
+
+    if (bones.chest) {
+      bones.chest.position.y = 0.21 + Math.sin(t * 2.1) * 0.002;
+    }
+
+    if (bones.hips) {
+      const kneeDrop = Math.min(j.leftKneeBend, j.rightKneeBend) * 0.16;
+      const spreadDrop = Math.max(j.leftLegSpread, j.rightLegSpread) * 0.05;
+      const targetHipsY = 0.925 - kneeDrop - spreadDrop + j.hipsLift + motionHipsY;
+      bones.hips.position.y = THREE.MathUtils.damp(bones.hips.position.y, targetHipsY, 8, dt);
+      bones.hips.rotation.y = THREE.MathUtils.damp(bones.hips.rotation.y, j.hipsYaw, 8, dt);
+      bones.hips.rotation.x = THREE.MathUtils.damp(bones.hips.rotation.x, j.hipsPitch, 8, dt);
+    }
+
+    if (bones.spine) {
+      bones.spine.rotation.y = THREE.MathUtils.damp(bones.spine.rotation.y, j.spineYaw + motionSpineYaw, 8, dt);
+      bones.spine.rotation.x = THREE.MathUtils.damp(bones.spine.rotation.x, j.spinePitch + motionSpinePitch, 8, dt);
+      bones.spine.rotation.z = THREE.MathUtils.damp(bones.spine.rotation.z, j.spineRoll, 8, dt);
+    }
+
+    if (bones.head) {
+      bones.head.rotation.y = THREE.MathUtils.damp(
+        bones.head.rotation.y,
+        j.headYaw + Math.sin(t * 0.7) * 0.014,
+        8,
+        dt,
+      );
+      bones.head.rotation.x = THREE.MathUtils.damp(
+        bones.head.rotation.x,
+        j.headPitch + Math.sin(t * 1.4) * 0.011,
+        8,
+        dt,
+      );
+      bones.head.rotation.z = THREE.MathUtils.damp(bones.head.rotation.z, j.headRoll, 8, dt);
+    }
+
+    // Left Arm (5-DOF)
+    if (bones.leftUpperArm) {
+      const overheadSpread = Math.max(0, j.leftArmRaise - 1.1) * 0.35;
+      bones.leftUpperArm.rotation.x = THREE.MathUtils.damp(
+        bones.leftUpperArm.rotation.x,
+        -j.leftArmRaise + motionLUpperArmX,
+        9,
+        dt,
+      );
+      bones.leftUpperArm.rotation.z = THREE.MathUtils.damp(
+        bones.leftUpperArm.rotation.z,
+        j.leftArmSpread + overheadSpread + sway,
+        9,
+        dt,
+      );
+      bones.leftUpperArm.rotation.y = THREE.MathUtils.damp(
+        bones.leftUpperArm.rotation.y,
+        j.leftArmTwist,
+        9,
+        dt,
+      );
+    }
+    if (bones.leftLowerArm) {
+      bones.leftLowerArm.rotation.x = THREE.MathUtils.damp(
+        bones.leftLowerArm.rotation.x,
+        -j.leftElbowBend + motionLLowerArmX,
+        9,
+        dt,
+      );
+    }
+    if (bones.leftHand) {
+      bones.leftHand.rotation.x = THREE.MathUtils.damp(
+        bones.leftHand.rotation.x,
+        j.leftWristPitch,
+        9,
+        dt,
+      );
+    }
+
+    // Right Arm (5-DOF)
+    if (bones.rightUpperArm) {
+      const overheadSpread = Math.max(0, j.rightArmRaise - 1.1) * 0.35;
+      bones.rightUpperArm.rotation.x = THREE.MathUtils.damp(
+        bones.rightUpperArm.rotation.x,
+        -j.rightArmRaise + motionRUpperArmX,
+        9,
+        dt,
+      );
+      bones.rightUpperArm.rotation.z = THREE.MathUtils.damp(
+        bones.rightUpperArm.rotation.z,
+        -(j.rightArmSpread + overheadSpread + waveOsc + sway),
+        9,
+        dt,
+      );
+      bones.rightUpperArm.rotation.y = THREE.MathUtils.damp(
+        bones.rightUpperArm.rotation.y,
+        -j.rightArmTwist,
+        9,
+        dt,
+      );
+    }
+    if (bones.rightLowerArm) {
+      bones.rightLowerArm.rotation.x = THREE.MathUtils.damp(
+        bones.rightLowerArm.rotation.x,
+        -j.rightElbowBend + motionRLowerArmX,
+        9,
+        dt,
+      );
+    }
+    if (bones.rightHand) {
+      bones.rightHand.rotation.x = THREE.MathUtils.damp(
+        bones.rightHand.rotation.x,
+        j.rightWristPitch,
+        9,
+        dt,
+      );
+    }
+
+    // Left Leg (5-DOF)
+    if (bones.leftUpperLeg) {
+      bones.leftUpperLeg.rotation.x = THREE.MathUtils.damp(
+        bones.leftUpperLeg.rotation.x,
+        -j.leftLegRaise + motionLUpperLegX,
+        9,
+        dt,
+      );
+      bones.leftUpperLeg.rotation.z = THREE.MathUtils.damp(
+        bones.leftUpperLeg.rotation.z,
+        j.leftLegSpread,
+        9,
+        dt,
+      );
+      bones.leftUpperLeg.rotation.y = THREE.MathUtils.damp(
+        bones.leftUpperLeg.rotation.y,
+        j.leftLegTwist,
+        9,
+        dt,
+      );
+    }
+    if (bones.leftLowerLeg) {
+      bones.leftLowerLeg.rotation.x = THREE.MathUtils.damp(
+        bones.leftLowerLeg.rotation.x,
+        j.leftKneeBend + motionLLowerLegX,
+        9,
+        dt,
+      );
+    }
+    if (bones.leftFoot) {
+      bones.leftFoot.rotation.x = THREE.MathUtils.damp(
+        bones.leftFoot.rotation.x,
+        (j.leftLegRaise - j.leftKneeBend) * 0.5 + j.leftFootPitch,
+        9,
+        dt,
+      );
+    }
+
+    // Right Leg (5-DOF)
+    if (bones.rightUpperLeg) {
+      bones.rightUpperLeg.rotation.x = THREE.MathUtils.damp(
+        bones.rightUpperLeg.rotation.x,
+        -j.rightLegRaise + motionRUpperLegX,
+        9,
+        dt,
+      );
+      bones.rightUpperLeg.rotation.z = THREE.MathUtils.damp(
+        bones.rightUpperLeg.rotation.z,
+        -j.rightLegSpread,
+        9,
+        dt,
+      );
+      bones.rightUpperLeg.rotation.y = THREE.MathUtils.damp(
+        bones.rightUpperLeg.rotation.y,
+        -j.rightLegTwist,
+        9,
+        dt,
+      );
+    }
+    if (bones.rightLowerLeg) {
+      bones.rightLowerLeg.rotation.x = THREE.MathUtils.damp(
+        bones.rightLowerLeg.rotation.x,
+        j.rightKneeBend + motionRLowerLegX,
+        9,
+        dt,
+      );
+    }
+    if (bones.rightFoot) {
+      bones.rightFoot.rotation.x = THREE.MathUtils.damp(
+        bones.rightFoot.rotation.x,
+        (j.rightLegRaise - j.rightKneeBend) * 0.5 + j.rightFootPitch,
+        9,
+        dt,
+      );
+    }
+
+    // Natural eye & 3D lash blinking
+    if (config.eyeExpression !== 'wink') {
+      blinkTimerRef.current += dt;
+      if (blinkTimerRef.current > 3.8) {
+        blinkPhaseRef.current += dt * 11;
+        const val = blinkPhaseRef.current >= Math.PI ? 0 : Math.max(0, Math.sin(blinkPhaseRef.current));
+        if (blinkPhaseRef.current >= Math.PI) {
+          blinkTimerRef.current = 0;
+          blinkPhaseRef.current = 0;
+        }
+        setMorphByName(loadedScene, 'LeftEyeMesh', 'eyeBlink', val);
+        setMorphByName(loadedScene, 'RightEyeMesh', 'eyeBlink', val);
+        setMorphByName(loadedScene, 'LashesMesh', 'eyeBlink', val);
+        setMorphByName(loadedScene, 'EyesMesh', 'eyeBlink', val);
+      }
+    }
+  });
+
+  return (
+    <group ref={exportRootRef} name="KARINS_ExportRoot" position={[0, 0, 0]}>
+      {loadedScene && <primitive object={loadedScene} />}
+    </group>
+  );
+};
