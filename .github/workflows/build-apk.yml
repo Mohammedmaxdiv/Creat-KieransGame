@@ -36,14 +36,20 @@ jobs:
           echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
 
-          SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -name sdkmanager -type f 2>/dev/null | head -n 1 || true)"
+          SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -name sdkmanager \( -type f -o -type l \) 2>/dev/null | head -n 1 || true)"
           if [ -n "$SDKMANAGER" ]; then
-            chmod +x "$SDKMANAGER"
             echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
-            yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
-            "$SDKMANAGER" --install "platforms;android-35" "build-tools;35.0.0" "platform-tools"
           fi
           echo "$SDK_ROOT/platform-tools" >> "$GITHUB_PATH"
+
+          if [ -n "$SDKMANAGER" ] && [ ! -d "$SDK_ROOT/platforms/android-34" ]; then
+            RUN_SDK="$SDKMANAGER"
+            if [ ! -w "$SDK_ROOT" ] && command -v sudo >/dev/null 2>&1; then
+              RUN_SDK="sudo $SDKMANAGER"
+            fi
+            yes | $RUN_SDK --licenses > /dev/null 2>&1 || true
+            $RUN_SDK --install "platforms;android-34" "build-tools;34.0.0" "platform-tools"
+          fi
           printf "sdk.dir=%s\n" "$SDK_ROOT" > android/local.properties
 
       - name: Install dependencies
