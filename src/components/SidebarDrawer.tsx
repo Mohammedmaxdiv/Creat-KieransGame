@@ -26,6 +26,7 @@ interface SidebarDrawerProps {
   onClose: () => void;
   onOpenSaveModal: () => void;
   onOpenFullGallery: () => void;
+  onOpenAiStudio?: () => void;
 }
 
 const IDEAL_ONLINE_MODEL = ONLINE_MODELS[0];
@@ -35,6 +36,7 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
   onClose,
   onOpenSaveModal: _onOpenSaveModal,
   onOpenFullGallery,
+  onOpenAiStudio,
 }) => {
   const allDesignedCharacters = useCharacterStore((s) => s.allDesignedCharacters);
   const activeOnlineModelId = useCharacterStore((s) => s.activeOnlineModelId);
@@ -219,6 +221,20 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
               </div>
             )}
           </div>
+
+          {onOpenAiStudio && (
+            <button
+              type="button"
+              onClick={() => {
+                onOpenAiStudio();
+                onClose();
+              }}
+              className="w-full min-h-[44px] flex items-center justify-center gap-2 rounded-xl border border-purple-500/40 bg-gradient-to-r from-purple-900/40 to-[#d4af37]/25 px-4 py-2 text-xs font-black text-[#f3d778] hover:brightness-110 active:scale-98 transition-all cursor-pointer shadow-md"
+            >
+              <Sparkles className="w-4 h-4 text-purple-300 animate-pulse" />
+              <span>✨ مصمم الأزياء والشخصيات بالذكاء الاصطناعي (AI)</span>
+            </button>
+          )}
 
           <button
             type="button"

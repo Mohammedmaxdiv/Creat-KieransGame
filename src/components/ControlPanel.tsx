@@ -12,6 +12,7 @@ import {
   Headphones,
   Wind,
   ChevronDown,
+  ChevronUp,
   RotateCcw,
   ArrowDownToLine,
   ArrowUpToLine,
@@ -164,6 +165,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const [downloadProgress, setDownloadProgress] = useState<number>(0);
   const [customUrlInput, setCustomUrlInput] = useState<string>('');
+  const [visibleOnlineModelsCount, setVisibleOnlineModelsCount] = useState<number>(5);
 
   // Interactive movable & resizable panel geometry state
   const [sheetHeightPct, setSheetHeightPct] = useState<number>(42); // 16..84% of studio area
@@ -1453,7 +1455,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                     </p>
 
                     <div className="space-y-2">
-                      {ONLINE_MODELS.map((model) => {
+                      {ONLINE_MODELS.slice(0, visibleOnlineModelsCount).map((model) => {
                         const cached = cachedModels[model.id];
                         const isDownloading = downloadingId === model.id;
                         const isActive = activeOnlineModelId === model.id && !customModelName;
@@ -1560,6 +1562,35 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                           </div>
                         );
                       })}
+
+                      {/* Pagination Controls: Show 5 at a time */}
+                      {visibleOnlineModelsCount < ONLINE_MODELS.length && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setVisibleOnlineModelsCount((prev) =>
+                              Math.min(prev + 5, ONLINE_MODELS.length),
+                            )
+                          }
+                          className="w-full py-2.5 px-3 rounded-xl border border-[#d4af37]/40 bg-[#d4af37]/10 hover:bg-[#d4af37]/20 text-[#f3d778] font-bold text-xs flex items-center justify-center gap-2 transition-all shadow-md active:scale-[0.99] cursor-pointer"
+                        >
+                          <ChevronDown className="w-4 h-4" />
+                          <span>
+                            عرض المزيد (+5 نماذج) — معروض {visibleOnlineModelsCount} من {ONLINE_MODELS.length}
+                          </span>
+                        </button>
+                      )}
+
+                      {visibleOnlineModelsCount > 5 && (
+                        <button
+                          type="button"
+                          onClick={() => setVisibleOnlineModelsCount(5)}
+                          className="w-full py-2 px-3 rounded-lg border border-white/10 bg-white/5 hover:bg-white/10 text-slate-300 text-[10px] flex items-center justify-center gap-1.5 transition-all cursor-pointer"
+                        >
+                          <ChevronUp className="w-3.5 h-3.5" />
+                          <span>طي القائمة (عرض أول 5 نماذج فقط)</span>
+                        </button>
+                      )}
 
                       {/* Extra user-downloaded custom URL models saved in IndexedDB */}
                       {Object.values(cachedModels)

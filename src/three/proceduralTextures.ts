@@ -240,6 +240,81 @@ export function createHairStrandTextures(
   return { map, bumpMap };
 }
 
+let sharedFabricWrinklesTex: THREE.CanvasTexture | null = null;
+
+/**
+ * Generates an ultra-fine procedural cloth wrinkle and tension crease bump map
+ * for dynamic textile folds across jackets, shirts, pants, skirts, and cloaks.
+ */
+export function createFabricWrinklesBumpMap(): THREE.CanvasTexture {
+  const size = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+
+  // Neutral grey baseline (flat surface)
+  ctx.fillStyle = '#808080';
+  ctx.fillRect(0, 0, size, size);
+
+  // 1. Diagonal soft tension folds and creases
+  ctx.lineWidth = 14;
+  for (let y = 30; y < size; y += 75) {
+    const waveY = Math.sin(y * 0.05) * 18;
+    const grad = ctx.createLinearGradient(0, y - 18, 0, y + 18);
+    grad.addColorStop(0, '#808080');
+    grad.addColorStop(0.35, '#b0b0b0'); // Highlight ridge
+    grad.addColorStop(0.5, '#d0d0d0');  // Crest of fold
+    grad.addColorStop(0.7, '#505050');  // Valley shadow
+    grad.addColorStop(1, '#808080');
+    ctx.strokeStyle = grad;
+    ctx.beginPath();
+    ctx.moveTo(0, y + waveY);
+    ctx.bezierCurveTo(size * 0.35, y + waveY + 22, size * 0.7, y + waveY - 16, size, y + waveY + 12);
+    ctx.stroke();
+  }
+
+  // 2. Transverse micro-creases (stress wrinkles)
+  ctx.lineWidth = 6;
+  for (let x = 40; x < size; x += 65) {
+    const gradX = ctx.createLinearGradient(x - 8, 0, x + 8, 0);
+    gradX.addColorStop(0, '#808080');
+    gradX.addColorStop(0.45, '#9e9e9e');
+    gradX.addColorStop(0.55, '#626262');
+    gradX.addColorStop(1, '#808080');
+    ctx.strokeStyle = gradX;
+    ctx.beginPath();
+    ctx.moveTo(x, 0);
+    ctx.bezierCurveTo(x + 12, size * 0.4, x - 10, size * 0.75, x + 6, size);
+    ctx.stroke();
+  }
+
+  // 3. Subtle textile weave cross-hatch
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.035)';
+  for (let i = 0; i < size; i += 4) {
+    ctx.fillRect(i, 0, 1.5, size);
+  }
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.035)';
+  for (let j = 0; j < size; j += 4) {
+    ctx.fillRect(0, j, size, 1.5);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(2, 2);
+  tex.anisotropy = 4;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+export function getSharedFabricWrinklesBumpMap(): THREE.CanvasTexture {
+  if (!sharedFabricWrinklesTex && typeof document !== 'undefined') {
+    sharedFabricWrinklesTex = createFabricWrinklesBumpMap();
+  }
+  return sharedFabricWrinklesTex!;
+}
+
 /**
  * Generates an obsidian & brushed gold rune pedestal disc texture for the studio floor.
  */

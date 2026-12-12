@@ -1147,8 +1147,23 @@ export const CharacterRig: React.FC<CharacterRigProps> = ({
     const bones = bonesRef.current;
     const meta = metaRef.current;
 
-    if (vrmRef.current && !meta.isExternalModel) {
+    if (vrmRef.current) {
       vrmRef.current.update(dt);
+    }
+
+    // Dynamic wind and fabric motion simulation (cloth moves with air & breathing)
+    const windSpeed = 2.8;
+    const windFlutter = Math.sin(t * windSpeed) * 0.022 + Math.cos(t * 1.5) * 0.012;
+    const windGust = Math.sin(t * 0.85) * 0.028;
+
+    const hipsOutfit = loadedScene.getObjectByName('CustomOutfitHips');
+    if (hipsOutfit) {
+      hipsOutfit.rotation.x = THREE.MathUtils.damp(hipsOutfit.rotation.x, windGust * 0.45, 6, dt);
+      hipsOutfit.rotation.z = THREE.MathUtils.damp(hipsOutfit.rotation.z, windFlutter * 0.4, 6, dt);
+    }
+    const chestOutfit = loadedScene.getObjectByName('CustomOutfitChest');
+    if (chestOutfit) {
+      chestOutfit.rotation.z = THREE.MathUtils.damp(chestOutfit.rotation.z, windFlutter * 0.25, 6, dt);
     }
 
     const j = activePage === 'play' ? DEFAULT_JOINTS : config.joints;

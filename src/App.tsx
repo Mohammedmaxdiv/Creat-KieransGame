@@ -12,6 +12,7 @@ import {
   Menu,
   Play,
   Palette,
+  Sparkles,
 } from 'lucide-react';
 import { Viewport3D, Viewport3DHandle } from './components/Viewport3D';
 import { ControlPanel, PanelDockMode } from './components/ControlPanel';
@@ -19,6 +20,8 @@ import { LevaSlidersPanel } from './components/LevaSlidersPanel';
 import { SaveCharacterModal, SavedGalleryModal } from './components/SavedGalleryModal';
 import { SidebarDrawer } from './components/SidebarDrawer';
 import { PlayArenaControls } from './components/PlayArenaControls';
+import { DownloadToast } from './components/DownloadToast';
+import { AiOutfitStudioModal } from './components/AiOutfitStudioModal';
 import { useCharacterStore } from './store/characterStore';
 
 export default function App() {
@@ -49,6 +52,7 @@ export default function App() {
   const [thumbnailPreview, setThumbnailPreview] = useState('');
   const [mobilePanelOpen, setMobilePanelOpen] = useState(true);
   const [dockMode, setDockMode] = useState<PanelDockMode>('bottom');
+  const [aiStudioOpen, setAiStudioOpen] = useState(false);
 
   useEffect(() => {
     if (!lastNotice) return;
@@ -131,6 +135,17 @@ export default function App() {
 
         {/* Action Toolbar */}
         <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => setAiStudioOpen(true)}
+            title="مصمم الأزياء والشخصيات بالذكاء الاصطناعي (Gemini & Groq)"
+            className="min-h-[34px] sm:min-h-[38px] inline-flex items-center gap-1.5 rounded-xl border border-purple-500/40 bg-gradient-to-r from-purple-900/40 to-[#d4af37]/25 px-2.5 sm:px-3 py-1.5 text-xs font-bold text-[#f3d778] hover:brightness-125 active:scale-95 transition-all shadow-md shadow-purple-900/20 cursor-pointer"
+          >
+            <Sparkles className="w-4 h-4 text-purple-300 animate-pulse" />
+            <span className="hidden sm:inline">أزياء بالذكاء الاصطناعي</span>
+            <span className="sm:hidden text-[11px]">AI</span>
+          </button>
+
           <button
             type="button"
             onClick={randomizeCharacter}
@@ -356,7 +371,15 @@ export default function App() {
         onClose={() => setSidebarDrawerOpen(false)}
         onOpenSaveModal={() => setSaveModalOpen(true)}
         onOpenFullGallery={() => setGalleryOpen(true)}
+        onOpenAiStudio={() => setAiStudioOpen(true)}
       />
+
+      <AiOutfitStudioModal
+        isOpen={aiStudioOpen}
+        onClose={() => setAiStudioOpen(false)}
+      />
+
+      <DownloadToast />
     </div>
   );
 }

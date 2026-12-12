@@ -1,16 +1,11 @@
 import * as THREE from 'three';
 import { GLTFExporter } from 'three-stdlib';
 import { CharacterConfig } from '../types/character';
+import { downloadAndSaveModelFile } from '../utils/fileDownloader';
 
-function triggerDownload(blob: Blob, filename: string) {
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  setTimeout(() => URL.revokeObjectURL(url), 1500);
+async function triggerDownload(blob: Blob, filename: string) {
+  const buffer = await blob.arrayBuffer();
+  await downloadAndSaveModelFile(buffer, filename, blob.type);
 }
 
 const HUMANOID_BONE_NAMES = [

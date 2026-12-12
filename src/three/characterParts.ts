@@ -1,17 +1,21 @@
 import * as THREE from 'three';
 import { BangsStyleId, PantsStyleId, SleeveStyleId } from '../types/character';
-import { createHairStrandTextures } from './proceduralTextures';
+import { createHairStrandTextures, getSharedFabricWrinklesBumpMap } from './proceduralTextures';
 
 function createMat(
   color: string,
-  roughness = 0.45,
-  metalness = 0.1,
+  roughness = 0.58,
+  metalness = 0.08,
   doubleSide = false,
+  withFabricWrinkles = true,
 ) {
+  const bump = withFabricWrinkles ? getSharedFabricWrinklesBumpMap() : null;
   return new THREE.MeshStandardMaterial({
     color: new THREE.Color(color),
     roughness,
     metalness,
+    bumpMap: bump,
+    bumpScale: 0.0038,
     side: doubleSide ? THREE.DoubleSide : THREE.FrontSide,
   });
 }
@@ -1317,7 +1321,7 @@ export function buildOutfitGroups(options: {
     chest.add(backCollar);
   };
 
-  const baseClr = 0.015;
+  const baseClr = 0.026;
 
   switch (outfitId) {
     case 0: {

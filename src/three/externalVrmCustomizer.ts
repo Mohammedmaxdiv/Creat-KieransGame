@@ -7,6 +7,7 @@ import {
   PantsStyleId,
   ShoesStyleId,
 } from '../types/character';
+import { getSharedFabricWrinklesBumpMap } from './proceduralTextures';
 
 export type MaterialSlotCategory =
   | 'hair'
@@ -708,58 +709,16 @@ export function applyExternalVrmProportions(
     snap.node.scale.z *= ls.z;
   };
 
-  // 1. Hips width (compensate spine + thighs)
-  const hipsXZ = THREE.MathUtils.clamp(config.hipsWidth + weightFat, 0.72, 1.45);
-  if (rb.hips) {
-    setAnatomicalScale(rb.hips, hipsXZ, 1, hipsXZ);
-    const inv = 1 / hipsXZ;
-    if (rb.spine) multAnatomicalScale(rb.spine, inv, 1, inv);
-    if (rb.leftUpperLeg) multAnatomicalScale(rb.leftUpperLeg, inv, 1, inv);
-    if (rb.rightUpperLeg) multAnatomicalScale(rb.rightUpperLeg, inv, 1, inv);
-  }
+  // 1. Maintain rigid, non-shearing skeleton for all limbs and spine to prevent rubbery stretching
+  // External VRMs already feature an authentic anatomically-rigged skeleton.
 
-  // 2. Spine / Waist width (compensate chest)
-  const waistXZ = THREE.MathUtils.clamp(config.waistWidth + weightFat, 0.72, 1.42);
-  if (rb.spine) {
-    multAnatomicalScale(rb.spine, waistXZ, 1, waistXZ);
-    const inv = 1 / waistXZ;
-    if (rb.chest) multAnatomicalScale(rb.chest, inv, 1, inv);
-  }
-
-  // 3. Chest & Shoulders (compensate neck & arms)
-  const chestTargetBone = rb.upperChest || rb.chest;
-  const shoulderX = THREE.MathUtils.clamp(config.shoulderWidth + muscleBonus + weightFat * 0.6, 0.75, 1.38);
-  const chestZ = THREE.MathUtils.clamp(config.chestScale + muscleBonus + weightFat * 0.7, 0.75, 1.38);
-  if (chestTargetBone) {
-    multAnatomicalScale(chestTargetBone, shoulderX, 1, chestZ);
-    const invX = 1 / shoulderX;
-    const invZ = 1 / chestZ;
-    if (rb.neck) multAnatomicalScale(rb.neck, invX, 1, invZ);
-    for (const armKey of ['leftShoulder', 'rightShoulder', 'leftUpperArm', 'rightUpperArm'] as VRMHumanBoneName[]) {
-      const child = rb[armKey];
-      if (child && child.node.parent === chestTargetBone.node) {
-        multAnatomicalScale(child, invX, 1, invZ);
-      }
-    }
-  }
-
-  // 4. Neck thickness & length (compensate head so head scale stays independent)
-  const neckXZ = THREE.MathUtils.clamp(config.neckThickness, 0.75, 1.35);
-  const neckY = THREE.MathUtils.clamp(config.neckLength, 0.75, 1.25);
-  if (rb.neck) {
-    multAnatomicalScale(rb.neck, neckXZ, neckY, neckXZ);
-    if (rb.head) multAnatomicalScale(rb.head, 1 / neckXZ, 1 / neckY, 1 / neckXZ);
-  }
-
-  // 5. Head size, width, height & jaw proportion (correctly mapped to world axes!)
+  // 2. Head sizing and proportions (leaf bone in hierarchy - scales crisply without skewing limbs)
   if (rb.head) {
-    const hW = config.headSize * config.headWidth * (0.9 + config.jawWidth * 0.1);
-    const hH = config.headSize * config.headHeight;
-    const hD = config.headSize * ((config.headWidth + 1) * 0.5);
-    multAnatomicalScale(rb.head, hW, hH, hD);
+    const headUniform = config.headSize * ((config.headWidth + config.headHeight) * 0.5);
+    rb.head.node.scale.copy(rb.head.restScale).multiplyScalar(THREE.MathUtils.clamp(headUniform, 0.75, 1.4));
   }
 
-  // 6. Individual & Unified Eye Sizing on VRM eye bones
+  // 3. Individual & Unified Eye Sizing on VRM eye bones (uniform scale, perfectly crisp)
   const unifiedEyeScale = 0.85 + config.eyeSize * 0.42;
   if (rb.leftEye) {
     rb.leftEye.node.scale.copy(rb.leftEye.restScale).multiplyScalar(unifiedEyeScale * config.leftEyeSize);
@@ -768,46 +727,11 @@ export function applyExternalVrmProportions(
     rb.rightEye.node.scale.copy(rb.rightEye.restScale).multiplyScalar(unifiedEyeScale * config.rightEyeSize);
   }
 
-  // 7. Limb thickness (arms & legs cross-section only, preserving bone lengths)
-  const limbXZ = THREE.MathUtils.clamp(config.limbThickness + weightFat * 0.55 + muscleBonus, 0.72, 1.42);
-  for (const limbKey of ['leftUpperArm', 'rightUpperArm'] as VRMHumanBoneName[]) {
-    const snap = rb[limbKey];
-    if (snap) {
-      // Arms extend horizontally along world X in T-pose, so thickness is Y & Z!
-      multAnatomicalScale(snap, 1, limbXZ, limbXZ);
-    }
-  }
-  for (const limbKey of ['leftUpperLeg', 'rightUpperLeg'] as VRMHumanBoneName[]) {
-    const snap = rb[limbKey];
-    if (snap) {
-      multAnatomicalScale(snap, limbXZ, 1, limbXZ);
-    }
-  }
-
-  // 8. Hands & Feet
-  const handComp = 1 / limbXZ;
-  for (const handKey of ['leftHand', 'rightHand'] as VRMHumanBoneName[]) {
-    const snap = rb[handKey];
-    if (snap) {
-      setAnatomicalScale(
-        snap,
-        config.handSize,
-        config.handSize * handComp,
-        config.handSize * handComp,
-      );
-    }
-  }
-  for (const footKey of ['leftFoot', 'rightFoot'] as VRMHumanBoneName[]) {
-    const snap = rb[footKey];
-    if (snap) {
-      setAnatomicalScale(
-        snap,
-        config.footSize * handComp,
-        config.footSize,
-        config.footSize * handComp,
-      );
-    }
-  }
+  // 4. Hands & Feet sizing (uniform leaf scale - no limb skewing)
+  if (rb.leftHand) rb.leftHand.node.scale.copy(rb.leftHand.restScale).multiplyScalar(config.handSize);
+  if (rb.rightHand) rb.rightHand.node.scale.copy(rb.rightHand.restScale).multiplyScalar(config.handSize);
+  if (rb.leftFoot) rb.leftFoot.node.scale.copy(rb.leftFoot.restScale).multiplyScalar(config.footSize);
+  if (rb.rightFoot) rb.rightFoot.node.scale.copy(rb.rightFoot.restScale).multiplyScalar(config.footSize);
 
   // 9. Expressions (VRM 1.0 + VRM 0.x via expressionManager)
   if (vrm?.expressionManager) {
@@ -861,8 +785,10 @@ export function buildExternalLowerGarments(options: {
   const { pantsStyle, pantsColor, shoesStyle, shoesColor, accentColor, bodyMetrics } = options;
   const pantsMat = new THREE.MeshStandardMaterial({
     color: new THREE.Color(pantsColor),
-    roughness: 0.58,
+    roughness: 0.62,
     metalness: 0.05,
+    bumpMap: getSharedFabricWrinklesBumpMap(),
+    bumpScale: 0.0036,
     side: THREE.DoubleSide,
   });
   const bootMat = new THREE.MeshStandardMaterial({
@@ -883,9 +809,9 @@ export function buildExternalLowerGarments(options: {
   const leftFootBoot = new THREE.Group();
   const rightFootBoot = new THREE.Group();
 
-  const legWiden = pantsStyle === 'relaxed' ? 1.24 : pantsStyle === 'cargo' ? 1.16 : 1.02;
-  const thighRTop = 0.068 * bodyMetrics.hipScale * legWiden;
-  const thighRBot = 0.052 * bodyMetrics.hipScale * legWiden;
+  const legWiden = pantsStyle === 'relaxed' ? 1.28 : pantsStyle === 'cargo' ? 1.20 : 1.08;
+  const thighRTop = (0.076 * bodyMetrics.hipScale + 0.012) * legWiden;
+  const thighRBot = (0.058 * bodyMetrics.hipScale + 0.010) * legWiden;
   const thighH = bodyMetrics.thighLen * (pantsStyle === 'shorts' ? 0.58 : 1.02);
 
   for (const tg of [leftThighPants, rightThighPants]) {
