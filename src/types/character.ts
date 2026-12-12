@@ -67,6 +67,25 @@ export interface BaseModelOption {
   defaultGender: Gender;
 }
 
+export interface OnlineModelOption {
+  id: string;
+  name: string;
+  subtitle: string;
+  url: string;
+  format: 'VRM' | 'GLB';
+  sizeLabel: string;
+  defaultGender: Gender;
+}
+
+export interface CachedModelMeta {
+  id: string;
+  name: string;
+  url: string;
+  format: 'VRM' | 'GLB';
+  sizeBytes: number;
+  downloadedAt: string;
+}
+
 export interface CharacterConfig {
   name: string;
   baseModelId: string;

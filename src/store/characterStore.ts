@@ -34,6 +34,27 @@ import {
 const STORAGE_KEY = 'karins_saved_characters_v1';
 const DRAFT_STORAGE_KEY = 'karins_active_draft_v2';
 const ALL_DESIGNED_KEY = 'karins_all_designed_v2';
+const ACTIVE_ONLINE_MODEL_KEY = 'karins_active_online_model_v1';
+
+function readActiveOnlineModelId(): string | null {
+  try {
+    return localStorage.getItem(ACTIVE_ONLINE_MODEL_KEY) || null;
+  } catch {
+    return null;
+  }
+}
+
+function writeActiveOnlineModelId(id: string | null) {
+  try {
+    if (id) {
+      localStorage.setItem(ACTIVE_ONLINE_MODEL_KEY, id);
+    } else {
+      localStorage.removeItem(ACTIVE_ONLINE_MODEL_KEY);
+    }
+  } catch {
+    // ignore
+  }
+}
 
 export const DEFAULT_CHARACTER_CONFIG: CharacterConfig = {
   name: 'شخصية كارينز',
@@ -229,6 +250,7 @@ interface CharacterStoreState {
   showLeva: boolean;
   customModelUrl: string | null;
   customModelName: string | null;
+  activeOnlineModelId: string | null;
   lastNotice: string | null;
   isTestingMotion: boolean;
   testMotion: TestMotionId;
@@ -248,6 +270,7 @@ interface CharacterStoreState {
   setAutoRotate: (value: boolean) => void;
   setShowLeva: (value: boolean) => void;
   setCustomModel: (url: string | null, name: string | null) => void;
+  setActiveOnlineModel: (id: string | null) => void;
   loadImportedDna: (dna: Partial<CharacterConfig>) => void;
   setNotice: (msg: string | null) => void;
 
@@ -302,6 +325,7 @@ export const useCharacterStore = create<CharacterStoreState>((set, get) => ({
   showLeva: false,
   customModelUrl: null,
   customModelName: null,
+  activeOnlineModelId: readActiveOnlineModelId(),
   lastNotice: null,
   isTestingMotion: false,
   testMotion: 'idle',
@@ -313,6 +337,10 @@ export const useCharacterStore = create<CharacterStoreState>((set, get) => ({
     set((state) => {
       const nextConfig = { ...state.config, ...partial };
       queueAutoDraftSave(nextConfig, set, get);
+      if (partial.baseModelId !== undefined && state.activeOnlineModelId !== null) {
+        writeActiveOnlineModelId(null);
+        return { config: nextConfig, activeOnlineModelId: null };
+      }
       return { config: nextConfig };
     });
   },
@@ -428,8 +456,21 @@ export const useCharacterStore = create<CharacterStoreState>((set, get) => ({
   setCameraPreset: (cameraPreset) => set({ cameraPreset }),
   setAutoRotate: (autoRotate) => set({ autoRotate }),
   setShowLeva: (showLeva) => set({ showLeva }),
-  setCustomModel: (customModelUrl, customModelName) =>
-    set({ customModelUrl, customModelName }),
+  setCustomModel: (customModelUrl, customModelName) => {
+    if (customModelUrl) {
+      writeActiveOnlineModelId(null);
+      set({ customModelUrl, customModelName, activeOnlineModelId: null });
+    } else {
+      set({ customModelUrl, customModelName });
+    }
+  },
+  setActiveOnlineModel: (activeOnlineModelId) => {
+    writeActiveOnlineModelId(activeOnlineModelId);
+    set({
+      activeOnlineModelId,
+      ...(activeOnlineModelId ? { customModelUrl: null, customModelName: null } : {}),
+    });
+  },
 
   loadImportedDna: (dna) => {
     const nextConfig = sanitizeCharacterConfig(dna);
@@ -506,9 +547,11 @@ export const useCharacterStore = create<CharacterStoreState>((set, get) => ({
     };
 
     queueAutoDraftSave(nextConfig, set, get);
+    writeActiveOnlineModelId(null);
     set({
       customModelUrl: null,
       customModelName: null,
+      activeOnlineModelId: null,
       config: nextConfig,
     });
   },
@@ -519,9 +562,11 @@ export const useCharacterStore = create<CharacterStoreState>((set, get) => ({
       joints: { ...POSE_PRESETS.confident },
     };
     queueAutoDraftSave(nextConfig, set, get);
+    writeActiveOnlineModelId(null);
     set({
       customModelUrl: null,
       customModelName: null,
+      activeOnlineModelId: null,
       config: nextConfig,
     });
   },
@@ -565,9 +610,11 @@ export const useCharacterStore = create<CharacterStoreState>((set, get) => ({
     if (!found) return;
     const cleanConfig = sanitizeCharacterConfig(JSON.parse(JSON.stringify(found.config)));
     writeActiveDraft(cleanConfig);
+    writeActiveOnlineModelId(null);
     set({
       customModelUrl: null,
       customModelName: null,
+      activeOnlineModelId: null,
       config: cleanConfig,
       lastNotice: `تم تحميل "${found.name}"`,
     });

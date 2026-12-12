@@ -59,6 +59,8 @@ function prepareCleanBindPoseForExport(rootObject: THREE.Object3D, neckLength: n
 
   const boneSet = new Set<string>(HUMANOID_BONE_NAMES);
 
+  const isKarinsInternalRig = Boolean(rootObject.getObjectByName('TorsoMesh'));
+
   rootObject.traverse((obj) => {
     if (boneSet.has(obj.name)) {
       boneSnapshots.push({
@@ -71,12 +73,14 @@ function prepareCleanBindPoseForExport(rootObject: THREE.Object3D, neckLength: n
       obj.rotation.set(0, 0, 0);
       obj.quaternion.identity();
 
-      if (obj.name === 'hips') {
-        obj.position.set(0, 0.925, 0);
-      } else if (obj.name === 'chest') {
-        obj.position.set(0, 0.21, 0);
-      } else if (obj.name === 'head') {
-        obj.position.set(0, 0.065 + (neckLength - 1) * 0.022, 0);
+      if (isKarinsInternalRig) {
+        if (obj.name === 'hips') {
+          obj.position.set(0, 0.925, 0);
+        } else if (obj.name === 'chest') {
+          obj.position.set(0, 0.21, 0);
+        } else if (obj.name === 'head') {
+          obj.position.set(0, 0.065 + (neckLength - 1) * 0.022, 0);
+        }
       }
 
       if (obj.name !== 'head') {

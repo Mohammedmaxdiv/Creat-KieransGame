@@ -37,6 +37,42 @@ const isSoftwareWebGL = (): boolean => {
   }
 };
 
+class CanvasErrorBoundary extends React.Component<
+  { children: React.ReactNode; onRetry: () => void },
+  { hasError: boolean; errorMsg: string }
+> {
+  constructor(props: { children: React.ReactNode; onRetry: () => void }) {
+    super(props);
+    this.state = { hasError: false, errorMsg: '' };
+  }
+
+  static getDerivedStateFromError(error: Error) {
+    return { hasError: true, errorMsg: error?.message || 'خطأ غير متوقع في العرض ثلاثي الأبعاد' };
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-[#09090e] text-center p-6">
+          <p className="text-base font-bold text-[#f3d778]">تعذر تشغيل العرض ثلاثي الأبعاد على هذا الجهاز</p>
+          <p className="mt-2 text-xs text-slate-300 max-w-xs">{this.state.errorMsg}</p>
+          <button
+            type="button"
+            onClick={() => {
+              this.setState({ hasError: false, errorMsg: '' });
+              this.props.onRetry();
+            }}
+            className="mt-4 min-h-[40px] rounded-xl bg-[#d4af37] px-4 py-2 text-xs font-bold text-[#09090e] cursor-pointer"
+          >
+            إعادة المحاولة
+          </button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 const StudioEnvironment: React.FC = () => {
   const { gl, scene } = useThree();
   useEffect(() => {
@@ -187,6 +223,7 @@ export const Viewport3D = forwardRef<Viewport3DHandle>((_, ref) => {
 
   const [isLoading, setIsLoading] = useState(true);
   const [contextLost, setContextLost] = useState(false);
+  const [canvasKey, setCanvasKey] = useState(0);
 
   useImperativeHandle(ref, () => ({
     captureThumbnail: () => {
@@ -214,7 +251,7 @@ export const Viewport3D = forwardRef<Viewport3DHandle>((_, ref) => {
   }));
 
   return (
-    <div className="relative w-full h-full overflow-hidden bg-[#09090e] touch-none select-none">
+    <div className="relative w-full h-full min-h-[220px] overflow-hidden bg-[#09090e] touch-none select-none">
       {/* Subtle Violet Studio Aura Backdrop */}
       <div
         aria-hidden="true"
@@ -240,30 +277,34 @@ export const Viewport3D = forwardRef<Viewport3DHandle>((_, ref) => {
         </div>
       )}
 
-      <Canvas
-        shadows={!isSoftwareGl}
-        dpr={isSoftwareGl ? 1 : [1, 2]}
-        camera={{ position: [0.18, 0.98, 3.25], fov: 36, near: 0.1, far: 40 }}
-        gl={{
-          preserveDrawingBuffer: true,
-          antialias: !isSoftwareGl,
-          alpha: true,
-          powerPreference: 'high-performance',
-          toneMapping: THREE.ACESFilmicToneMapping,
-          toneMappingExposure: 1.08,
-        }}
-        onCreated={({ gl }) => {
-          gl.outputColorSpace = THREE.SRGBColorSpace;
-          const dom = gl.domElement;
-          dom.addEventListener('webglcontextlost', (e) => {
-            e.preventDefault();
-            setContextLost(true);
-          });
-          dom.addEventListener('webglcontextrestored', () => {
-            setContextLost(false);
-          });
-        }}
-      >
+      <CanvasErrorBoundary onRetry={() => setCanvasKey((k) => k + 1)}>
+        <Canvas
+          key={canvasKey}
+          style={{ width: '100%', height: '100%', display: 'block' }}
+          shadows={!isSoftwareGl}
+          dpr={isSoftwareGl ? 1 : [1, 2]}
+          camera={{ position: [0.18, 0.98, 3.25], fov: 36, near: 0.1, far: 40 }}
+          gl={{
+            preserveDrawingBuffer: true,
+            antialias: !isSoftwareGl,
+            alpha: true,
+            powerPreference: 'high-performance',
+            failIfMajorPerformanceCaveat: false,
+            toneMapping: THREE.ACESFilmicToneMapping,
+            toneMappingExposure: 1.08,
+          }}
+          onCreated={({ gl }) => {
+            gl.outputColorSpace = THREE.SRGBColorSpace;
+            const dom = gl.domElement;
+            dom.addEventListener('webglcontextlost', (e) => {
+              e.preventDefault();
+              setContextLost(true);
+            });
+            dom.addEventListener('webglcontextrestored', () => {
+              setContextLost(false);
+            });
+          }}
+        >
         <fog attach="fog" args={['#09090e', 6, 16]} />
         <StudioEnvironment />
 
@@ -294,9 +335,10 @@ export const Viewport3D = forwardRef<Viewport3DHandle>((_, ref) => {
           isExportingRef={isExportingRef}
           onLoadingChange={setIsLoading}
         />
-        <CameraRigController controlsRef={controlsRef} isSoftwareGl={isSoftwareGl} />
-        <SceneBridge bridgeRef={bridgeRef} />
-      </Canvas>
+          <CameraRigController controlsRef={controlsRef} isSoftwareGl={isSoftwareGl} />
+          <SceneBridge bridgeRef={bridgeRef} />
+        </Canvas>
+      </CanvasErrorBoundary>
     </div>
   );
 });

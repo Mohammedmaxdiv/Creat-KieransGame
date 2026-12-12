@@ -23,13 +23,24 @@ body,
 #root {
   width: 100%;
   height: 100%;
-  height: 100dvh;
   margin: 0;
   padding: 0;
   overflow: hidden;
   overscroll-behavior: none;
   background-color: var(--karins-bg);
   color: #f8fafc;
+}
+
+.karins-app-shell {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  height: 100vh;
+  height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
 }
 
 /* Custom sleek dark-gold scrollbars */

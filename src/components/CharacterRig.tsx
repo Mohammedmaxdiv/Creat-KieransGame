@@ -1,8 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
-import { GLTFLoader } from 'three-stdlib';
-import { VRM, VRMHumanBoneName, VRMLoaderPlugin } from '@pixiv/three-vrm';
+import { GLTF, GLTFLoader } from 'three-stdlib';
+import { VRM, VRMHumanBoneName, VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm';
 import { BASE_MODELS, BODY_PRESETS } from '../data/catalogs';
 import { useCharacterStore } from '../store/characterStore';
 import { createAnimeEyeTexture } from '../three/proceduralTextures';
@@ -11,6 +11,11 @@ import {
   buildHairGroup,
   buildOutfitGroups,
 } from '../three/characterParts';
+import {
+  downloadAndCacheModel,
+  getCachedModelBuffer,
+  ONLINE_MODELS,
+} from '../utils/modelCache';
 
 interface CharacterRigProps {
   exportRootRef: React.MutableRefObject<THREE.Group | null>;
@@ -35,7 +40,17 @@ const CUSTOM_ATTACHMENT_NAMES = new Set([
   'CustomNeckAccessories',
 ]);
 
-function resolveBones(root: THREE.Object3D, vrm: VRM | null): BoneMap {
+// Pre-allocated math helpers for zero-GC external VRM T-pose articulation
+const _axisX = new THREE.Vector3(1, 0, 0);
+const _axisY = new THREE.Vector3(0, 1, 0);
+const _axisZ = new THREE.Vector3(0, 0, 1);
+const _qSwing = new THREE.Quaternion();
+const _qDrop = new THREE.Quaternion();
+const _qTwist = new THREE.Quaternion();
+const _qTarget = new THREE.Quaternion();
+const _eulerTmp = new THREE.Euler();
+
+function resolveBones(root: THREE.Object3D, vrm: VRM | null, preferNormalized = false): BoneMap {
   const names: VRMHumanBoneName[] = [
     'hips',
     'spine',
@@ -63,9 +78,9 @@ function resolveBones(root: THREE.Object3D, vrm: VRM | null): BoneMap {
   for (const name of names) {
     let bone: THREE.Object3D | null | undefined = null;
     if (vrm?.humanoid) {
-      bone =
-        vrm.humanoid.getRawBoneNode(name) ||
-        vrm.humanoid.getNormalizedBoneNode(name);
+      bone = preferNormalized
+        ? vrm.humanoid.getNormalizedBoneNode(name) || vrm.humanoid.getRawBoneNode(name)
+        : vrm.humanoid.getRawBoneNode(name) || vrm.humanoid.getNormalizedBoneNode(name);
     }
     if (!bone) {
       bone = root.getObjectByName(name) ?? null;
@@ -141,6 +156,12 @@ interface CachedSceneData {
   vrm: VRM | null;
   sceneRoot: THREE.Object3D;
   bones: BoneMap;
+  isExternalModel: boolean;
+  baseHeightScale: number;
+  groundOffsetY: number;
+  restHipsY: number;
+  restChestY: number;
+  restHeadY: number;
 }
 const MODEL_CACHE = new Map<string, CachedSceneData>();
 
@@ -151,12 +172,29 @@ export const CharacterRig: React.FC<CharacterRigProps> = ({
 }) => {
   const config = useCharacterStore((s) => s.config);
   const customModelUrl = useCharacterStore((s) => s.customModelUrl);
+  const activeOnlineModelId = useCharacterStore((s) => s.activeOnlineModelId);
   const isTestingMotion = useCharacterStore((s) => s.isTestingMotion);
   const testMotion = useCharacterStore((s) => s.testMotion);
 
   const [loadedScene, setLoadedScene] = useState<THREE.Object3D | null>(null);
+  const [isExternalActive, setIsExternalActive] = useState(false);
   const vrmRef = useRef<VRM | null>(null);
   const bonesRef = useRef<BoneMap>({});
+  const metaRef = useRef<{
+    isExternalModel: boolean;
+    baseHeightScale: number;
+    groundOffsetY: number;
+    restHipsY: number;
+    restChestY: number;
+    restHeadY: number;
+  }>({
+    isExternalModel: false,
+    baseHeightScale: 1,
+    groundOffsetY: 0,
+    restHipsY: 0.925,
+    restChestY: 0.21,
+    restHeadY: 0.065,
+  });
   const blinkTimerRef = useRef(0);
   const blinkPhaseRef = useRef(0);
   const hydratedCustomUrlRef = useRef<string | null>(null);
@@ -167,15 +205,29 @@ export const CharacterRig: React.FC<CharacterRigProps> = ({
     return found ? found.url : BASE_MODELS[0].url;
   }, [config.baseModelId, customModelUrl]);
 
-  // Load local VRM / GLB model + extract KARINS DNA if exported earlier from KARINS
+  // Load built-in VRM/GLB, local imported file, or permanently cached online VRM model
   useEffect(() => {
     let active = true;
 
-    // Fast instant path: If already cached in memory, restore immediately (<10ms)
-    if (MODEL_CACHE.has(modelUrl) && !customModelUrl) {
-      const cached = MODEL_CACHE.get(modelUrl)!;
+    const cacheKey = customModelUrl
+      ? null
+      : activeOnlineModelId
+        ? `online:${activeOnlineModelId}`
+        : `base:${modelUrl}`;
+
+    if (cacheKey && MODEL_CACHE.has(cacheKey)) {
+      const cached = MODEL_CACHE.get(cacheKey)!;
       vrmRef.current = cached.vrm;
       bonesRef.current = cached.bones;
+      metaRef.current = {
+        isExternalModel: cached.isExternalModel,
+        baseHeightScale: cached.baseHeightScale,
+        groundOffsetY: cached.groundOffsetY,
+        restHipsY: cached.restHipsY,
+        restChestY: cached.restChestY,
+        restHeadY: cached.restHeadY,
+      };
+      setIsExternalActive(cached.isExternalModel);
       setLoadedScene(cached.sceneRoot);
       onLoadingChange?.(false);
       return;
@@ -187,70 +239,163 @@ export const CharacterRig: React.FC<CharacterRigProps> = ({
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     loader.register((parser) => new VRMLoaderPlugin(parser as any) as any);
 
-    loader.load(
-      modelUrl,
-      (gltf) => {
-        if (!active) return;
-        const vrm = (gltf.userData?.vrm as VRM | undefined) ?? null;
-        const sceneRoot = vrm ? vrm.scene : gltf.scene;
+    const finalizeGltf = (gltf: GLTF) => {
+      if (!active) return;
+      const vrm = (gltf.userData?.vrm as VRM | undefined) ?? null;
+      const sceneRoot = vrm ? vrm.scene : gltf.scene;
 
-        // If user imported a previously exported KARINS .vrm/.glb, strip baked procedural meshes & hydrate DNA
-        if (customModelUrl) {
-          // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          const json = (gltf.parser as any)?.json;
-          const karinsDna =
-            json?.asset?.extras?.karins?.config ??
-            json?.asset?.extras?.karins ??
-            json?.scenes?.[0]?.extras?.karins;
-          if (karinsDna && typeof karinsDna === 'object') {
-            stripExportedCustomAttachments(sceneRoot);
-            if (hydratedCustomUrlRef.current !== customModelUrl) {
-              hydratedCustomUrlRef.current = customModelUrl;
-              useCharacterStore.getState().loadImportedDna(karinsDna);
-            }
+      let hasKarinsDna = false;
+      if (customModelUrl) {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const json = (gltf.parser as any)?.json;
+        const karinsDna =
+          json?.asset?.extras?.karins?.config ??
+          json?.asset?.extras?.karins ??
+          json?.scenes?.[0]?.extras?.karins;
+        if (karinsDna && typeof karinsDna === 'object') {
+          hasKarinsDna = true;
+          stripExportedCustomAttachments(sceneRoot);
+          if (hydratedCustomUrlRef.current !== customModelUrl) {
+            hydratedCustomUrlRef.current = customModelUrl;
+            useCharacterStore.getState().loadImportedDna(karinsDna);
           }
-        } else {
-          hydratedCustomUrlRef.current = null;
         }
+      } else {
+        hydratedCustomUrlRef.current = null;
+      }
 
-        sceneRoot.traverse((obj) => {
-          // Completely hide/remove eyelashes ("أزل الرموش لأنها تجعل حتى الشخصية الولد تبقى بنت")
-          if (
-            obj.name === 'LashesNode' ||
+      const isKarinsBuiltInMesh = Boolean(sceneRoot.getObjectByName('TorsoMesh'));
+      const isExternalModel =
+        !isKarinsBuiltInMesh &&
+        !hasKarinsDna &&
+        (Boolean(activeOnlineModelId) || Boolean(customModelUrl));
+
+      if (isExternalModel && vrm) {
+        const metaVer = (vrm.meta as { metaVersion?: string } | undefined)?.metaVersion;
+        if (metaVer === '0') {
+          VRMUtils.rotateVRM0(vrm);
+        }
+      }
+
+      sceneRoot.traverse((obj) => {
+        if (
+          !isExternalModel &&
+          (obj.name === 'LashesNode' ||
             obj.name === 'LashesMesh' ||
             obj.name === 'lashes' ||
-            obj.name.toLowerCase().includes('lash')
-          ) {
-            obj.visible = false;
-          }
-          if (obj instanceof THREE.Mesh) {
-            obj.castShadow = true;
-            obj.receiveShadow = true;
-          }
-        });
-
-        const bones = resolveBones(sceneRoot, vrm);
-        vrmRef.current = vrm;
-        bonesRef.current = bones;
-
-        if (!customModelUrl) {
-          MODEL_CACHE.set(modelUrl, { vrm, sceneRoot, bones });
+            obj.name.toLowerCase().includes('lash'))
+        ) {
+          obj.visible = false;
         }
+        if (obj instanceof THREE.Mesh) {
+          obj.castShadow = true;
+          obj.receiveShadow = true;
+          if (isExternalModel) {
+            obj.frustumCulled = false;
+          }
+        }
+      });
 
-        setLoadedScene(sceneRoot);
-        onLoadingChange?.(false);
-      },
-      undefined,
-      (err) => {
-        console.error('Failed to load model:', err);
-        if (active) onLoadingChange?.(false);
-      },
-    );
+      let baseHeightScale = 1;
+      let groundOffsetY = 0;
+      if (isExternalModel) {
+        sceneRoot.scale.setScalar(1);
+        sceneRoot.position.set(0, 0, 0);
+        sceneRoot.updateMatrixWorld(true);
+        const box = new THREE.Box3().setFromObject(sceneRoot);
+        const rawHeight = box.max.y - box.min.y;
+        if (rawHeight > 0.1 && (rawHeight < 1.15 || rawHeight > 1.95)) {
+          baseHeightScale = 1.6 / rawHeight;
+          sceneRoot.scale.setScalar(baseHeightScale);
+          sceneRoot.updateMatrixWorld(true);
+          box.setFromObject(sceneRoot);
+        }
+        if (Number.isFinite(box.min.y)) {
+          groundOffsetY = -box.min.y;
+        }
+      }
+
+      const bones = resolveBones(sceneRoot, vrm, isExternalModel);
+      const restHipsY = bones.hips ? bones.hips.position.y : 0.925;
+      const restChestY = bones.chest ? bones.chest.position.y : 0.21;
+      const restHeadY = bones.head ? bones.head.position.y : 0.065;
+
+      vrmRef.current = vrm;
+      bonesRef.current = bones;
+      metaRef.current = {
+        isExternalModel,
+        baseHeightScale,
+        groundOffsetY,
+        restHipsY,
+        restChestY,
+        restHeadY,
+      };
+
+      if (cacheKey) {
+        MODEL_CACHE.set(cacheKey, {
+          vrm,
+          sceneRoot,
+          bones,
+          isExternalModel,
+          baseHeightScale,
+          groundOffsetY,
+          restHipsY,
+          restChestY,
+          restHeadY,
+        });
+      }
+
+      setIsExternalActive(isExternalModel);
+      setLoadedScene(sceneRoot);
+      onLoadingChange?.(false);
+    };
+
+    const handleFailure = (err: unknown) => {
+      console.error('Failed to load model:', err);
+      if (!active) return;
+      onLoadingChange?.(false);
+      if (activeOnlineModelId) {
+        useCharacterStore
+          .getState()
+          .setNotice('تعذر تحميل النموذج المحفوظ، تم الرجوع للمجسم المدمج');
+        useCharacterStore.getState().setActiveOnlineModel(null);
+      } else {
+        useCharacterStore.getState().setNotice('تعذر تحميل ملف النموذج');
+      }
+    };
+
+    if (activeOnlineModelId && !customModelUrl) {
+      (async () => {
+        try {
+          let buffer = await getCachedModelBuffer(activeOnlineModelId);
+          if (!buffer) {
+            const preset = ONLINE_MODELS.find((m) => m.id === activeOnlineModelId);
+            if (!preset) {
+              throw new Error('النموذج غير موجود في التخزين المحلي');
+            }
+            await downloadAndCacheModel({
+              id: preset.id,
+              name: preset.name,
+              url: preset.url,
+              format: preset.format,
+            });
+            buffer = await getCachedModelBuffer(activeOnlineModelId);
+          }
+          if (!active) return;
+          if (!buffer) throw new Error('لم يتم العثور على بيانات النموذج');
+          loader.parse(buffer, '', finalizeGltf, handleFailure);
+        } catch (err) {
+          handleFailure(err);
+        }
+      })();
+    } else {
+      loader.load(modelUrl, finalizeGltf, undefined, handleFailure);
+    }
 
     return () => {
       active = false;
     };
-  }, [modelUrl, customModelUrl, onLoadingChange]);
+  }, [modelUrl, customModelUrl, activeOnlineModelId, onLoadingChange]);
 
   const eyeTexture = useMemo(() => createAnimeEyeTexture(config.eyeColor), [config.eyeColor]);
   useEffect(() => {
@@ -259,9 +404,9 @@ export const CharacterRig: React.FC<CharacterRigProps> = ({
     };
   }, [eyeTexture]);
 
-  // Apply materials & lower-body mesh visibility (skin, eyes, lashes, brows, mouth, trousers, shorts, boots/shoes)
+  // Apply materials & lower-body mesh visibility (skin, eyes, brows, mouth, trousers, shorts, boots/shoes)
   useEffect(() => {
-    if (!loadedScene) return;
+    if (!loadedScene || isExternalActive) return;
 
     const showTrousers =
       config.pantsStyle === 'slim' ||
@@ -356,6 +501,7 @@ export const CharacterRig: React.FC<CharacterRigProps> = ({
     config.pantsStyle,
     config.shoesStyle,
     eyeTexture,
+    isExternalActive,
   ]);
 
   // Apply ZERO-SHEAR proportion morphs (pure unit bone scale except uniform headSize + root height!)
@@ -363,9 +509,33 @@ export const CharacterRig: React.FC<CharacterRigProps> = ({
     if (!loadedScene) return;
     const bones = bonesRef.current;
     const preset = BODY_PRESETS.find((p) => p.id === config.bodyPreset) ?? BODY_PRESETS[1];
+    const meta = metaRef.current;
 
     // Uniform root height scale (100% shear-free in Unity / Godot / Blender / Three.js!)
-    loadedScene.scale.setScalar(config.height);
+    loadedScene.scale.setScalar(config.height * meta.baseHeightScale);
+    loadedScene.position.y = meta.groundOffsetY * config.height;
+
+    if (meta.isExternalModel) {
+      if (bones.head) {
+        bones.head.scale.setScalar(config.headSize);
+      }
+      const vrm = vrmRef.current;
+      if (vrm?.expressionManager) {
+        const happyVal = config.eyeExpression === 'happy' ? config.eyeExpressionIntensity : 0;
+        const angryVal = config.eyeExpression === 'angry' ? config.eyeExpressionIntensity : 0;
+        const sadVal = config.eyeExpression === 'sad' ? config.eyeExpressionIntensity : 0;
+        const winkVal = config.eyeExpression === 'wink' ? config.eyeExpressionIntensity : 0;
+        vrm.expressionManager.setValue('happy', happyVal);
+        vrm.expressionManager.setValue('angry', angryVal);
+        vrm.expressionManager.setValue('sad', sadVal);
+        vrm.expressionManager.setValue('blinkRight', winkVal);
+        vrm.expressionManager.setValue(
+          'aa',
+          config.mouthExpression === 'open' ? config.mouthExpressionIntensity : 0,
+        );
+      }
+      return;
+    }
 
     // Keep all articulated skeleton bones strictly at unit (1,1,1) scale to guarantee ZERO bending shear!
     const unitScaleBones: (THREE.Object3D | undefined)[] = [
@@ -525,11 +695,13 @@ export const CharacterRig: React.FC<CharacterRigProps> = ({
     );
   }, [loadedScene, config]);
 
-  // Attach dense fitted Hair + Bangs to Head bone (and match skull width/height morphs cleanly!)
+  // Attach dense fitted Hair + Bangs to Head bone (only on built-in / KARINS models)
   useEffect(() => {
     if (!loadedScene) return;
     const head = bonesRef.current.head || loadedScene;
     clearGroupChildren(head, 'CustomHairGroup');
+    if (isExternalActive) return;
+
     const hairGroup = buildHairGroup({
       styleId: config.hairStyle,
       bangsStyle: config.bangsStyle,
@@ -549,6 +721,7 @@ export const CharacterRig: React.FC<CharacterRigProps> = ({
     head.add(hairGroup);
   }, [
     loadedScene,
+    isExternalActive,
     config.hairStyle,
     config.bangsStyle,
     config.hairColor,
@@ -589,6 +762,8 @@ export const CharacterRig: React.FC<CharacterRigProps> = ({
     clearGroupChildren(lThigh, 'CustomOutfitLThigh');
     clearGroupChildren(rThigh, 'CustomOutfitRThigh');
 
+    if (isExternalActive) return;
+
     const outfit = buildOutfitGroups({
       outfitId: config.outfitId,
       outfitColor: config.outfitColor,
@@ -619,6 +794,7 @@ export const CharacterRig: React.FC<CharacterRigProps> = ({
     if (rThigh) rThigh.add(outfit.rightThigh);
   }, [
     loadedScene,
+    isExternalActive,
     config.outfitId,
     config.outfitColor,
     config.outfitAccentColor,
@@ -646,6 +822,8 @@ export const CharacterRig: React.FC<CharacterRigProps> = ({
     clearGroupChildren(head, 'CustomHeadAccessories');
     clearGroupChildren(chest, 'CustomNeckAccessories');
 
+    if (isExternalActive) return;
+
     const { headAccessories, neckAccessories } = buildAccessoryGroups(
       config.accessories,
       config.outfitAccentColor,
@@ -662,6 +840,7 @@ export const CharacterRig: React.FC<CharacterRigProps> = ({
     chest.add(neckAccessories);
   }, [
     loadedScene,
+    isExternalActive,
     config.accessories,
     config.outfitAccentColor,
     config.headWidth,
@@ -676,8 +855,9 @@ export const CharacterRig: React.FC<CharacterRigProps> = ({
     const dt = Math.min(delta, 0.05);
     const t = state.clock.elapsedTime;
     const bones = bonesRef.current;
+    const meta = metaRef.current;
 
-    if (vrmRef.current) {
+    if (vrmRef.current && !meta.isExternalModel) {
       vrmRef.current.update(dt);
     }
 
@@ -763,14 +943,14 @@ export const CharacterRig: React.FC<CharacterRigProps> = ({
       loadedScene.rotation.y = 0;
     }
 
-    if (bones.chest) {
-      bones.chest.position.y = 0.21 + Math.sin(t * 2.1) * 0.002;
+    if (bones.chest && !meta.isExternalModel) {
+      bones.chest.position.y = meta.restChestY + Math.sin(t * 2.1) * 0.002;
     }
 
     if (bones.hips) {
       const kneeDrop = Math.min(j.leftKneeBend, j.rightKneeBend) * 0.16;
       const spreadDrop = Math.max(j.leftLegSpread, j.rightLegSpread) * 0.05;
-      const targetHipsY = 0.925 - kneeDrop - spreadDrop + j.hipsLift + motionHipsY;
+      const targetHipsY = meta.restHipsY - kneeDrop - spreadDrop + j.hipsLift + motionHipsY;
       bones.hips.position.y = THREE.MathUtils.damp(bones.hips.position.y, targetHipsY, 8, dt);
       bones.hips.rotation.y = THREE.MathUtils.damp(bones.hips.rotation.y, j.hipsYaw, 8, dt);
       bones.hips.rotation.x = THREE.MathUtils.damp(bones.hips.rotation.x, j.hipsPitch, 8, dt);
@@ -798,82 +978,122 @@ export const CharacterRig: React.FC<CharacterRigProps> = ({
       bones.head.rotation.z = THREE.MathUtils.damp(bones.head.rotation.z, j.headRoll, 8, dt);
     }
 
-    // Left Arm (5-DOF)
-    if (bones.leftUpperArm) {
-      const overheadSpread = Math.max(0, j.leftArmRaise - 1.1) * 0.35;
-      bones.leftUpperArm.rotation.x = THREE.MathUtils.damp(
-        bones.leftUpperArm.rotation.x,
-        -j.leftArmRaise + motionLUpperArmX,
-        9,
-        dt,
-      );
-      bones.leftUpperArm.rotation.z = THREE.MathUtils.damp(
-        bones.leftUpperArm.rotation.z,
-        j.leftArmSpread + overheadSpread + sway,
-        9,
-        dt,
-      );
-      bones.leftUpperArm.rotation.y = THREE.MathUtils.damp(
-        bones.leftUpperArm.rotation.y,
-        j.leftArmTwist,
-        9,
-        dt,
-      );
-    }
-    if (bones.leftLowerArm) {
-      bones.leftLowerArm.rotation.x = THREE.MathUtils.damp(
-        bones.leftLowerArm.rotation.x,
-        -j.leftElbowBend + motionLLowerArmX,
-        9,
-        dt,
-      );
-    }
-    if (bones.leftHand) {
-      bones.leftHand.rotation.x = THREE.MathUtils.damp(
-        bones.leftHand.rotation.x,
-        j.leftWristPitch,
-        9,
-        dt,
-      );
-    }
+    const dampAlpha = 1 - Math.exp(-9 * dt);
 
-    // Right Arm (5-DOF)
-    if (bones.rightUpperArm) {
-      const overheadSpread = Math.max(0, j.rightArmRaise - 1.1) * 0.35;
-      bones.rightUpperArm.rotation.x = THREE.MathUtils.damp(
-        bones.rightUpperArm.rotation.x,
-        -j.rightArmRaise + motionRUpperArmX,
-        9,
-        dt,
-      );
-      bones.rightUpperArm.rotation.z = THREE.MathUtils.damp(
-        bones.rightUpperArm.rotation.z,
-        -(j.rightArmSpread + overheadSpread + waveOsc + sway),
-        9,
-        dt,
-      );
-      bones.rightUpperArm.rotation.y = THREE.MathUtils.damp(
-        bones.rightUpperArm.rotation.y,
-        -j.rightArmTwist,
-        9,
-        dt,
-      );
-    }
-    if (bones.rightLowerArm) {
-      bones.rightLowerArm.rotation.x = THREE.MathUtils.damp(
-        bones.rightLowerArm.rotation.x,
-        -j.rightElbowBend + motionRLowerArmX,
-        9,
-        dt,
-      );
-    }
-    if (bones.rightHand) {
-      bones.rightHand.rotation.x = THREE.MathUtils.damp(
-        bones.rightHand.rotation.x,
-        j.rightWristPitch,
-        9,
-        dt,
-      );
+    if (meta.isExternalModel) {
+      // Standard VRM T-pose normalized arms (horizontal ±X at rest -> drop ~1.28 rad into natural A-pose)
+      if (bones.leftUpperArm) {
+        const overheadSpread = Math.max(0, j.leftArmRaise - 1.1) * 0.35;
+        const dropZ = -(1.28 - (j.leftArmSpread + overheadSpread + sway));
+        _qDrop.setFromAxisAngle(_axisZ, dropZ);
+        _qSwing.setFromAxisAngle(_axisX, -j.leftArmRaise + motionLUpperArmX);
+        _qTwist.setFromAxisAngle(_axisX, j.leftArmTwist);
+        _qTarget.copy(_qSwing).multiply(_qDrop).multiply(_qTwist);
+        bones.leftUpperArm.quaternion.slerp(_qTarget, dampAlpha);
+      }
+      if (bones.leftLowerArm) {
+        _eulerTmp.set(0, -(j.leftElbowBend - motionLLowerArmX), 0);
+        _qTarget.setFromEuler(_eulerTmp);
+        bones.leftLowerArm.quaternion.slerp(_qTarget, dampAlpha);
+      }
+      if (bones.leftHand) {
+        bones.leftHand.rotation.z = THREE.MathUtils.damp(bones.leftHand.rotation.z, -j.leftWristPitch, 9, dt);
+      }
+
+      if (bones.rightUpperArm) {
+        const overheadSpread = Math.max(0, j.rightArmRaise - 1.1) * 0.35;
+        const dropZ = 1.28 - (j.rightArmSpread + overheadSpread + waveOsc + sway);
+        _qDrop.setFromAxisAngle(_axisZ, dropZ);
+        _qSwing.setFromAxisAngle(_axisX, -j.rightArmRaise + motionRUpperArmX);
+        _qTwist.setFromAxisAngle(_axisX, -j.rightArmTwist);
+        _qTarget.copy(_qSwing).multiply(_qDrop).multiply(_qTwist);
+        bones.rightUpperArm.quaternion.slerp(_qTarget, dampAlpha);
+      }
+      if (bones.rightLowerArm) {
+        _eulerTmp.set(0, j.rightElbowBend - motionRLowerArmX, 0);
+        _qTarget.setFromEuler(_eulerTmp);
+        bones.rightLowerArm.quaternion.slerp(_qTarget, dampAlpha);
+      }
+      if (bones.rightHand) {
+        bones.rightHand.rotation.z = THREE.MathUtils.damp(bones.rightHand.rotation.z, j.rightWristPitch, 9, dt);
+      }
+    } else {
+      // Built-in KARINS arms (rest pose already hangs downward along -Y)
+      if (bones.leftUpperArm) {
+        const overheadSpread = Math.max(0, j.leftArmRaise - 1.1) * 0.35;
+        bones.leftUpperArm.rotation.x = THREE.MathUtils.damp(
+          bones.leftUpperArm.rotation.x,
+          -j.leftArmRaise + motionLUpperArmX,
+          9,
+          dt,
+        );
+        bones.leftUpperArm.rotation.z = THREE.MathUtils.damp(
+          bones.leftUpperArm.rotation.z,
+          j.leftArmSpread + overheadSpread + sway,
+          9,
+          dt,
+        );
+        bones.leftUpperArm.rotation.y = THREE.MathUtils.damp(
+          bones.leftUpperArm.rotation.y,
+          j.leftArmTwist,
+          9,
+          dt,
+        );
+      }
+      if (bones.leftLowerArm) {
+        bones.leftLowerArm.rotation.x = THREE.MathUtils.damp(
+          bones.leftLowerArm.rotation.x,
+          -j.leftElbowBend + motionLLowerArmX,
+          9,
+          dt,
+        );
+      }
+      if (bones.leftHand) {
+        bones.leftHand.rotation.x = THREE.MathUtils.damp(
+          bones.leftHand.rotation.x,
+          j.leftWristPitch,
+          9,
+          dt,
+        );
+      }
+
+      if (bones.rightUpperArm) {
+        const overheadSpread = Math.max(0, j.rightArmRaise - 1.1) * 0.35;
+        bones.rightUpperArm.rotation.x = THREE.MathUtils.damp(
+          bones.rightUpperArm.rotation.x,
+          -j.rightArmRaise + motionRUpperArmX,
+          9,
+          dt,
+        );
+        bones.rightUpperArm.rotation.z = THREE.MathUtils.damp(
+          bones.rightUpperArm.rotation.z,
+          -(j.rightArmSpread + overheadSpread + waveOsc + sway),
+          9,
+          dt,
+        );
+        bones.rightUpperArm.rotation.y = THREE.MathUtils.damp(
+          bones.rightUpperArm.rotation.y,
+          -j.rightArmTwist,
+          9,
+          dt,
+        );
+      }
+      if (bones.rightLowerArm) {
+        bones.rightLowerArm.rotation.x = THREE.MathUtils.damp(
+          bones.rightLowerArm.rotation.x,
+          -j.rightElbowBend + motionRLowerArmX,
+          9,
+          dt,
+        );
+      }
+      if (bones.rightHand) {
+        bones.rightHand.rotation.x = THREE.MathUtils.damp(
+          bones.rightHand.rotation.x,
+          j.rightWristPitch,
+          9,
+          dt,
+        );
+      }
     }
 
     // Left Leg (5-DOF)
@@ -952,7 +1172,7 @@ export const CharacterRig: React.FC<CharacterRigProps> = ({
       );
     }
 
-    // Natural eye & 3D lash blinking
+    // Natural eye blinking (both built-in morphs and external VRM expressionManager)
     if (config.eyeExpression !== 'wink') {
       blinkTimerRef.current += dt;
       if (blinkTimerRef.current > 3.8) {
@@ -962,11 +1182,19 @@ export const CharacterRig: React.FC<CharacterRigProps> = ({
           blinkTimerRef.current = 0;
           blinkPhaseRef.current = 0;
         }
-        setMorphByName(loadedScene, 'LeftEyeMesh', 'eyeBlink', val);
-        setMorphByName(loadedScene, 'RightEyeMesh', 'eyeBlink', val);
-        setMorphByName(loadedScene, 'LashesMesh', 'eyeBlink', val);
-        setMorphByName(loadedScene, 'EyesMesh', 'eyeBlink', val);
+        if (meta.isExternalModel) {
+          vrmRef.current?.expressionManager?.setValue('blink', val);
+        } else {
+          setMorphByName(loadedScene, 'LeftEyeMesh', 'eyeBlink', val);
+          setMorphByName(loadedScene, 'RightEyeMesh', 'eyeBlink', val);
+          setMorphByName(loadedScene, 'LashesMesh', 'eyeBlink', val);
+          setMorphByName(loadedScene, 'EyesMesh', 'eyeBlink', val);
+        }
       }
+    }
+
+    if (vrmRef.current && meta.isExternalModel) {
+      vrmRef.current.update(dt);
     }
   });
 

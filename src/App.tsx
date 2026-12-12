@@ -85,9 +85,9 @@ export default function App() {
   };
 
   return (
-    <div dir="rtl" className="flex flex-col w-full h-[100dvh] bg-[#09090e] text-[#f8fafc] select-none">
+    <div dir="rtl" className="karins-app-shell bg-[#09090e] text-[#f8fafc] select-none">
       {/* Top Studio Header */}
-      <header className="relative z-30 flex items-center justify-between gap-2 px-3 sm:px-5 pt-[max(0.375rem,env(safe-area-inset-top))] pb-1.5 sm:py-2 border-b border-[#d4af37]/20 bg-[#0e0e16]">
+      <header className="shrink-0 relative z-30 flex items-center justify-between gap-2 px-3 sm:px-5 pt-[max(0.375rem,env(safe-area-inset-top))] pb-1.5 sm:py-2 border-b border-[#d4af37]/20 bg-[#0e0e16]">
         <div className="flex items-center gap-2 min-w-0">
           <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-gradient-to-br from-[#f3d778] to-[#b48a1e] flex items-center justify-center text-[#09090e] font-black text-sm sm:text-base shadow-md shrink-0">
             K
@@ -200,9 +200,9 @@ export default function App() {
       {/* Main Studio Workspace (Full-bleed 3D canvas + Movable Options Sheet + Stationary Category Bar) */}
       <main
         ref={studioBoundsRef}
-        className="flex-1 overflow-hidden relative min-h-0"
+        className="flex-1 w-full overflow-hidden relative min-h-[240px]"
       >
-        <section className="absolute inset-0 overflow-hidden">
+        <section className="absolute inset-0 w-full h-full overflow-hidden">
           <Viewport3D ref={viewportRef} />
 
           {/* Mobile Quick-Actions (Random & Reset) */}
@@ -292,7 +292,7 @@ export default function App() {
       </main>
 
       {/* Studio Footer */}
-      <footer className="flex items-center justify-between px-3 sm:px-4 pt-1 pb-[max(0.25rem,env(safe-area-inset-bottom))] border-t border-white/10 bg-[#0b0b12] text-[10px] sm:text-[11px] text-slate-400">
+      <footer className="shrink-0 flex items-center justify-between px-3 sm:px-4 pt-1 pb-[max(0.25rem,env(safe-area-inset-bottom))] border-t border-white/10 bg-[#0b0b12] text-[10px] sm:text-[11px] text-slate-400">
         <span className="font-semibold text-[#f3d778]">المصممين: محمد عاصم</span>
         <span>KARINS Studio · يعمل أوفلاين</span>
       </footer>

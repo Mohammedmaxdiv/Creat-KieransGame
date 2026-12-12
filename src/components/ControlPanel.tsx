@@ -18,6 +18,10 @@ import {
   ArrowRightToLine,
   ArrowLeftToLine,
   Move,
+  CloudDownload,
+  HardDrive,
+  Trash2,
+  Globe,
 } from 'lucide-react';
 import {
   ACCENT_COLORS,
@@ -41,7 +45,13 @@ import {
   SLEEVE_STYLES,
 } from '../data/catalogs';
 import { useCharacterStore } from '../store/characterStore';
-import { EditorTabId } from '../types/character';
+import { CachedModelMeta, EditorTabId } from '../types/character';
+import {
+  deleteCachedModel,
+  downloadAndCacheModel,
+  getAllCachedModelMeta,
+  ONLINE_MODELS,
+} from '../utils/modelCache';
 
 const TABS: { id: EditorTabId; label: string; icon: React.FC<{ className?: string }> }[] = [
   { id: 'body', label: 'الجسم', icon: User },
@@ -123,6 +133,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
   const activeTab = useCharacterStore((s) => s.activeTab);
   const customModelName = useCharacterStore((s) => s.customModelName);
   const customModelUrl = useCharacterStore((s) => s.customModelUrl);
+  const activeOnlineModelId = useCharacterStore((s) => s.activeOnlineModelId);
   const setActiveTab = useCharacterStore((s) => s.setActiveTab);
   const setConfig = useCharacterStore((s) => s.setConfig);
   const setJoint = useCharacterStore((s) => s.setJoint);
@@ -132,6 +143,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
   const setAccessories = useCharacterStore((s) => s.setAccessories);
   const applyBodyPreset = useCharacterStore((s) => s.applyBodyPreset);
   const setCustomModel = useCharacterStore((s) => s.setCustomModel);
+  const setActiveOnlineModel = useCharacterStore((s) => s.setActiveOnlineModel);
   const loadImportedDna = useCharacterStore((s) => s.loadImportedDna);
   const setNotice = useCharacterStore((s) => s.setNotice);
 
@@ -139,6 +151,10 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
   const [scaleGroup, setScaleGroup] = useState<'all' | 'head' | 'torso' | 'limbs'>('all');
   const [poseGroup, setPoseGroup] = useState<'all' | 'core' | 'arms' | 'legs'>('all');
   const [outfitSubTab, setOutfitSubTab] = useState<'pieces' | 'colors'>('pieces');
+  const [cachedModels, setCachedModels] = useState<Record<string, CachedModelMeta>>({});
+  const [downloadingId, setDownloadingId] = useState<string | null>(null);
+  const [downloadProgress, setDownloadProgress] = useState<number>(0);
+  const [customUrlInput, setCustomUrlInput] = useState<string>('');
 
   // Interactive movable & resizable panel geometry state
   const [sheetHeightPct, setSheetHeightPct] = useState<number>(42); // 16..84% of studio area
@@ -155,10 +171,77 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
+    getAllCachedModelMeta().then(setCachedModels);
+  }, []);
+
+  useEffect(() => {
     if (scrollContainerRef.current) {
       scrollContainerRef.current.scrollTop = 0;
     }
   }, [activeTab, bodySubTab, outfitSubTab]);
+
+  const handleDownloadAndUseModel = async (opts: {
+    id: string;
+    name: string;
+    url: string;
+    format: 'VRM' | 'GLB';
+  }) => {
+    if (downloadingId) return;
+    const alreadySaved = Boolean(cachedModels[opts.id]);
+    if (alreadySaved) {
+      setActiveOnlineModel(opts.id);
+      setNotice(`تم تفعيل النموذج المحفوظ: ${opts.name}`);
+      return;
+    }
+
+    try {
+      setDownloadingId(opts.id);
+      setDownloadProgress(5);
+      const meta = await downloadAndCacheModel(opts, (pct) => {
+        setDownloadProgress(pct);
+      });
+      setCachedModels((prev) => ({ ...prev, [meta.id]: meta }));
+      setActiveOnlineModel(meta.id);
+      setNotice(`تم تنزيل وحفظ "${opts.name}" على جهازك ويعمل الآن بدون إنترنت`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'تعذر تنزيل النموذج من الإنترنت';
+      setNotice(msg);
+    } finally {
+      setDownloadingId(null);
+      setDownloadProgress(0);
+    }
+  };
+
+  const handleDeleteCached = async (id: string, name: string) => {
+    await deleteCachedModel(id);
+    setCachedModels((prev) => {
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+    if (activeOnlineModelId === id) {
+      setActiveOnlineModel(null);
+    }
+    setNotice(`تم حذف "${name}" من التخزين المحلي`);
+  };
+
+  const handleDownloadCustomUrl = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanUrl = customUrlInput.trim();
+    if (!cleanUrl || downloadingId) return;
+    const fileName = cleanUrl.split('/').pop()?.split('?')[0] || 'نموذج مخصص';
+    const cleanName = decodeURIComponent(fileName).replace(/\.(vrm|glb|gltf)$/i, '').slice(0, 32) || 'نموذج خارجي';
+    const customId = `custom_url_${btoa(unescape(encodeURIComponent(cleanUrl))).replace(/[^a-zA-Z0-9]/g, '').slice(0, 20)}`;
+    const fmt: 'VRM' | 'GLB' = cleanUrl.toLowerCase().includes('.glb') ? 'GLB' : 'VRM';
+
+    await handleDownloadAndUseModel({
+      id: customId,
+      name: cleanName,
+      url: cleanUrl,
+      format: fmt,
+    });
+    setCustomUrlInput('');
+  };
 
   const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -362,7 +445,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
 
   // Dynamic positioning styles for the independently movable Options Panel (excluding Category Bar)
   const getOptionsSheetStyle = (): React.CSSProperties => {
-    const tabBarOffset = 58; // Keep clear of bottom category bar
+    const tabBarOffset = 60; // Keep clear of bottom category bar
     if (dockMode === 'bottom') {
       return {
         left: 0,
@@ -473,7 +556,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
   return (
     <>
       {/* Separate Stationary Category Tabs Bar ("الشريط الذي تحدد من جزء الجسم المطلوب") */}
-      <nav className="absolute bottom-0 inset-x-0 z-20 grid grid-cols-5 gap-1 px-2 py-1.5 border-t border-[#d4af37]/25 bg-[#12121c]">
+      <nav className="absolute bottom-0 inset-x-0 z-20 h-[60px] grid grid-cols-5 gap-1 px-2 py-1.5 border-t border-[#d4af37]/25 bg-[#12121c]">
         {TABS.map((tab) => {
           const Icon = tab.icon;
           const active = activeTab === tab.id && mobileOpen;
@@ -1211,16 +1294,53 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
 
               {bodySubTab === 'model' && (
                 <>
+                  {/* Active External Model Banner with 1-tap return to built-in model */}
+                  {(activeOnlineModelId || customModelName) && (
+                    <div className="rounded-xl border border-emerald-500/35 bg-emerald-500/10 p-3 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold text-emerald-300 truncate">
+                            النموذج المُفعّل:{' '}
+                            {customModelName ||
+                              ONLINE_MODELS.find((m) => m.id === activeOnlineModelId)?.name ||
+                              cachedModels[activeOnlineModelId || '']?.name ||
+                              'نموذج محفوظ'}
+                          </div>
+                          <p className="text-[10px] text-slate-300 mt-0.5">
+                            يعمل أوفلاين من ذاكرة الجهاز · يدعم الحركات (جري، قفز)، المفاصل، الطول، والتعبيرات.
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCustomModel(null, null);
+                            setActiveOnlineModel(null);
+                            setNotice('تم التبديل إلى المجسم المدمج القابل للتعديل الكامل');
+                          }}
+                          className="shrink-0 min-h-[34px] rounded-lg bg-[#d4af37] px-2.5 text-[11px] font-bold text-[#09090e] cursor-pointer"
+                        >
+                          المجسم المدمج
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Built-in Bundled Offline Models (always available, never removed) */}
                   <section className="space-y-2">
                     <div className="flex items-center justify-between">
-                      <h3 className="text-xs font-semibold text-[#f3d778]">النموذج الأساسي</h3>
+                      <div className="flex items-center gap-1.5">
+                        <HardDrive className="w-3.5 h-3.5 text-[#f3d778]" />
+                        <h3 className="text-xs font-semibold text-[#f3d778]">
+                          المجسمات المدمجة (تعديل كامل)
+                        </h3>
+                      </div>
                       <button
                         type="button"
                         onClick={() => fileInputRef.current?.click()}
                         className="inline-flex items-center gap-1.5 text-xs text-slate-300 hover:text-[#f3d778] transition-colors cursor-pointer py-1"
                       >
                         <Upload className="w-3.5 h-3.5" />
-                        <span>استيراد VRM/GLB/JSON</span>
+                        <span>استيراد VRM/GLB</span>
                       </button>
                       <input
                         ref={fileInputRef}
@@ -1231,45 +1351,229 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                       />
                     </div>
 
-                    {customModelName && (
-                      <div className="flex items-center justify-between rounded-lg border border-[#d4af37]/40 bg-[#d4af37]/10 px-3 py-2 text-xs text-[#f3d778]">
-                        <span className="truncate">{customModelName}</span>
-                        <button
-                          type="button"
-                          onClick={() => setCustomModel(null, null)}
-                          className="text-slate-200 underline mr-2 shrink-0 cursor-pointer"
-                        >
-                          الافتراضي
-                        </button>
-                      </div>
-                    )}
-
                     <div className="grid grid-cols-3 gap-2">
                       {BASE_MODELS.map((m) => {
-                        const selected = !customModelName && config.baseModelId === m.id;
+                        const selected =
+                          !customModelName && !activeOnlineModelId && config.baseModelId === m.id;
                         return (
                           <button
                             key={m.id}
                             type="button"
                             onClick={() => {
                               setCustomModel(null, null);
+                              setActiveOnlineModel(null);
                               setConfig({ baseModelId: m.id, gender: m.defaultGender });
                             }}
-                            className={`min-h-[48px] rounded-xl border p-2 text-right transition-colors cursor-pointer ${
+                            className={`min-h-[54px] rounded-xl border p-2 text-right transition-colors cursor-pointer ${
                               selected
                                 ? 'border-[#d4af37] bg-[#d4af37]/15 text-white'
                                 : 'border-white/10 bg-[#151520] text-slate-300 hover:border-white/25'
                             }`}
                           >
                             <div className="text-xs font-semibold truncate">{m.name}</div>
-                            <div className="text-[10px] text-slate-400 mt-0.5">{m.format}</div>
+                            <div className="text-[10px] text-[#f3d778]/85 mt-0.5">
+                              مدمج · {m.format}
+                            </div>
                           </button>
                         );
                       })}
                     </div>
                   </section>
 
-                  <section className="space-y-1.5 pt-1">
+                  {/* Online Anime VRM Models: Download Once & Save Permanently Offline */}
+                  <section className="space-y-2.5 pt-2 border-t border-white/10">
+                    <div className="flex items-center justify-between">
+                      <div className="flex items-center gap-1.5">
+                        <CloudDownload className="w-3.5 h-3.5 text-[#f3d778]" />
+                        <h3 className="text-xs font-semibold text-[#f3d778]">
+                          نماذج أنمي من الإنترنت (تنزيل مرة واحدة)
+                        </h3>
+                      </div>
+                    </div>
+                    <p className="text-[10px] text-slate-400 leading-relaxed">
+                      يتم تنزيل النموذج من الإنترنت مرة واحدة فقط ويُحفظ دائماً على جهازك لتستخدمه بدون إنترنت لاحقاً.
+                    </p>
+
+                    <div className="space-y-2">
+                      {ONLINE_MODELS.map((model) => {
+                        const cached = cachedModels[model.id];
+                        const isDownloading = downloadingId === model.id;
+                        const isActive = activeOnlineModelId === model.id && !customModelName;
+                        const sizeDisplay = cached
+                          ? `${(cached.sizeBytes / (1024 * 1024)).toFixed(1)} MB`
+                          : model.sizeLabel;
+
+                        return (
+                          <div
+                            key={model.id}
+                            className={`rounded-xl border p-2.5 space-y-2 transition-colors ${
+                              isActive
+                                ? 'border-[#d4af37] bg-[#d4af37]/10'
+                                : 'border-white/10 bg-[#151520]'
+                            }`}
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="min-w-0">
+                                <div className="text-xs font-bold text-white flex items-center gap-1.5 flex-wrap">
+                                  <span>{model.name}</span>
+                                  <span className="px-1.5 py-0.5 rounded bg-white/10 text-[9px] font-mono text-slate-200">
+                                    {model.format} · {sizeDisplay}
+                                  </span>
+                                </div>
+                                <div className="text-[10px] text-slate-400 mt-0.5">
+                                  {model.subtitle}
+                                </div>
+                              </div>
+                              {cached && (
+                                <span className="shrink-0 px-2 py-0.5 rounded-md bg-emerald-500/20 border border-emerald-500/35 text-[9px] font-bold text-emerald-300">
+                                  محفوظ
+                                </span>
+                              )}
+                            </div>
+
+                            {isDownloading && (
+                              <div className="space-y-1">
+                                <div className="w-full h-2 rounded-full bg-white/10 overflow-hidden">
+                                  <div
+                                    className="h-full bg-[#d4af37] transition-all duration-200"
+                                    style={{ width: `${downloadProgress}%` }}
+                                  />
+                                </div>
+                                <div className="text-[10px] text-[#f3d778] text-left font-mono">
+                                  {downloadProgress}%
+                                </div>
+                              </div>
+                            )}
+
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                disabled={Boolean(downloadingId)}
+                                onClick={() => handleDownloadAndUseModel(model)}
+                                className={`flex-1 min-h-[38px] inline-flex items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-bold transition-colors cursor-pointer disabled:opacity-50 ${
+                                  isActive
+                                    ? 'bg-[#d4af37] text-[#09090e]'
+                                    : cached
+                                      ? 'bg-emerald-500/20 border border-emerald-500/40 text-emerald-200 hover:bg-emerald-500/30'
+                                      : 'bg-[#d4af37]/20 border border-[#d4af37]/45 text-[#f3d778] hover:bg-[#d4af37]/30'
+                                }`}
+                              >
+                                {isDownloading ? (
+                                  <span>جاري التنزيل والحفظ...</span>
+                                ) : isActive ? (
+                                  <>
+                                    <Check className="w-3.5 h-3.5" />
+                                    <span>مُفعّل الآن (يعمل أوفلاين)</span>
+                                  </>
+                                ) : cached ? (
+                                  <span>استخدام النموذج المحفوظ</span>
+                                ) : (
+                                  <>
+                                    <CloudDownload className="w-3.5 h-3.5" />
+                                    <span>تنزيل وحفظ مرة واحدة</span>
+                                  </>
+                                )}
+                              </button>
+
+                              {cached && !isDownloading && (
+                                <button
+                                  type="button"
+                                  title="حذف من التخزين المحلي"
+                                  onClick={() => handleDeleteCached(model.id, model.name)}
+                                  className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg border border-red-500/25 text-red-400 hover:bg-red-500/10 cursor-pointer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+
+                      {/* Extra user-downloaded custom URL models saved in IndexedDB */}
+                      {Object.values(cachedModels)
+                        .filter((c) => !ONLINE_MODELS.some((m) => m.id === c.id))
+                        .map((customCached) => {
+                          const isActive =
+                            activeOnlineModelId === customCached.id && !customModelName;
+                          return (
+                            <div
+                              key={customCached.id}
+                              className={`rounded-xl border p-2.5 space-y-2 ${
+                                isActive
+                                  ? 'border-[#d4af37] bg-[#d4af37]/10'
+                                  : 'border-white/10 bg-[#151520]'
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <div className="min-w-0">
+                                  <div className="text-xs font-bold text-white truncate">
+                                    {customCached.name}
+                                  </div>
+                                  <div className="text-[10px] text-slate-400">
+                                    {customCached.format} ·{' '}
+                                    {(customCached.sizeBytes / (1024 * 1024)).toFixed(1)} MB · محفوظ
+                                  </div>
+                                </div>
+                                <span className="shrink-0 px-2 py-0.5 rounded-md bg-emerald-500/20 border border-emerald-500/35 text-[9px] font-bold text-emerald-300">
+                                  محفوظ
+                                </span>
+                              </div>
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => setActiveOnlineModel(customCached.id)}
+                                  className={`flex-1 min-h-[36px] rounded-lg px-3 text-xs font-bold cursor-pointer ${
+                                    isActive
+                                      ? 'bg-[#d4af37] text-[#09090e]'
+                                      : 'bg-emerald-500/20 border border-emerald-500/40 text-emerald-200'
+                                  }`}
+                                >
+                                  {isActive ? 'مُفعّل الآن' : 'استخدام النموذج المحفوظ'}
+                                </button>
+                                <button
+                                  type="button"
+                                  title="حذف"
+                                  onClick={() =>
+                                    handleDeleteCached(customCached.id, customCached.name)
+                                  }
+                                  className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg border border-red-500/25 text-red-400 hover:bg-red-500/10 cursor-pointer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                    </div>
+
+                    {/* Direct custom HTTPS VRM/GLB link downloader */}
+                    <form onSubmit={handleDownloadCustomUrl} className="space-y-1.5 pt-1">
+                      <label className="flex items-center gap-1 text-[11px] font-semibold text-slate-300">
+                        <Globe className="w-3.5 h-3.5 text-[#f3d778]" />
+                        <span>أو تنزيل نموذج مباشر من رابط (.vrm / .glb)</span>
+                      </label>
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="url"
+                          dir="ltr"
+                          value={customUrlInput}
+                          onChange={(e) => setCustomUrlInput(e.target.value)}
+                          placeholder="https://.../model.vrm"
+                          className="flex-1 min-w-0 min-h-[40px] rounded-xl border border-white/10 bg-[#151520] px-3 py-1.5 text-xs text-white placeholder-slate-500 focus:border-[#d4af37] focus:outline-none"
+                        />
+                        <button
+                          type="submit"
+                          disabled={Boolean(downloadingId) || !customUrlInput.trim()}
+                          className="min-h-[40px] shrink-0 rounded-xl bg-[#d4af37] px-3 text-xs font-bold text-[#09090e] hover:bg-[#f3d778] disabled:opacity-50 cursor-pointer"
+                        >
+                          تنزيل
+                        </button>
+                      </div>
+                    </form>
+                  </section>
+
+                  <section className="space-y-1.5 pt-1 border-t border-white/10">
                     <label className="block text-xs font-semibold text-[#f3d778]">اسم الشخصية</label>
                     <input
                       type="text"
