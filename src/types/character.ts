@@ -26,6 +26,12 @@ export type CameraPresetId = 'full' | 'face' | 'back';
 
 export type EditorTabId = 'body' | 'hair' | 'face' | 'outfit' | 'accessories';
 
+export type AppPageId = 'studio' | 'play';
+
+export type PlayKeyAction = 'forward' | 'backward' | 'left' | 'right' | 'jump' | 'sprint';
+
+export type PlayKeyBindings = Record<PlayKeyAction, string>;
+
 export interface JointPoseConfig {
   hipsYaw: number;        // -0.7 .. 0.7
   hipsPitch: number;      // -0.45 .. 0.45
@@ -72,6 +78,7 @@ export interface OnlineModelOption {
   name: string;
   subtitle: string;
   url: string;
+  previewUrl: string;
   format: 'VRM' | 'GLB';
   sizeLabel: string;
   defaultGender: Gender;
@@ -158,6 +165,16 @@ export interface CharacterConfig {
 
   pose: PoseId;
   joints: JointPoseConfig;
+}
+
+export interface ExternalColorOverrides {
+  skin: boolean;
+  eyes: boolean;
+  hair: boolean;
+  outfit: boolean;
+  pants: boolean;
+  shoes: boolean;
+  accent: boolean;
 }
 
 export interface SavedCharacter {

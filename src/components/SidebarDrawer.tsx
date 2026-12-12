@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   X,
   FolderOpen,
@@ -6,13 +6,20 @@ import {
   Copy,
   Plus,
   Play,
-  RotateCcw,
   Sparkles,
   Download,
+  CloudDownload,
+  Check,
+  HardDrive,
 } from 'lucide-react';
 import { useCharacterStore } from '../store/characterStore';
 import { HAIR_STYLES } from '../data/catalogs';
 import { exportCharacterJson } from '../three/modelExporter';
+import {
+  downloadAndCacheModel,
+  getAllCachedModelMeta,
+  ONLINE_MODELS,
+} from '../utils/modelCache';
 
 interface SidebarDrawerProps {
   isOpen: boolean;
@@ -21,23 +28,74 @@ interface SidebarDrawerProps {
   onOpenFullGallery: () => void;
 }
 
+const IDEAL_ONLINE_MODEL = ONLINE_MODELS[0];
+
 export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
   isOpen,
   onClose,
-  onOpenSaveModal,
+  onOpenSaveModal: _onOpenSaveModal,
   onOpenFullGallery,
 }) => {
   const allDesignedCharacters = useCharacterStore((s) => s.allDesignedCharacters);
+  const activeOnlineModelId = useCharacterStore((s) => s.activeOnlineModelId);
+  const customModelName = useCharacterStore((s) => s.customModelName);
   const loadSavedCharacter = useCharacterStore((s) => s.loadSavedCharacter);
   const deleteDesignedCharacter = useCharacterStore((s) => s.deleteDesignedCharacter);
   const duplicateDesignedCharacter = useCharacterStore((s) => s.duplicateDesignedCharacter);
   const resetCharacter = useCharacterStore((s) => s.resetCharacter);
-  const setIsTestingMotion = useCharacterStore((s) => s.setIsTestingMotion);
-  const setTestMotion = useCharacterStore((s) => s.setTestMotion);
+  const setActivePage = useCharacterStore((s) => s.setActivePage);
+  const setActiveOnlineModel = useCharacterStore((s) => s.setActiveOnlineModel);
+  const setCustomModel = useCharacterStore((s) => s.setCustomModel);
+  const setNotice = useCharacterStore((s) => s.setNotice);
 
   const [search, setSearch] = useState('');
+  const [idealCached, setIdealCached] = useState(false);
+  const [downloadingIdeal, setDownloadingIdeal] = useState(false);
+  const [downloadPct, setDownloadPct] = useState(0);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    getAllCachedModelMeta().then((meta) => {
+      setIdealCached(Boolean(meta[IDEAL_ONLINE_MODEL.id]));
+    });
+  }, [isOpen]);
 
   if (!isOpen) return null;
+
+  const isIdealActive = activeOnlineModelId === IDEAL_ONLINE_MODEL.id && !customModelName;
+
+  const handleIdealModelDownload = async () => {
+    if (downloadingIdeal) return;
+    if (idealCached) {
+      setActiveOnlineModel(IDEAL_ONLINE_MODEL.id);
+      setNotice('تم تفعيل المجسم المثالي المحفوظ (يعمل أوفلاين)');
+      onClose();
+      return;
+    }
+    try {
+      setDownloadingIdeal(true);
+      setDownloadPct(5);
+      await downloadAndCacheModel(
+        {
+          id: IDEAL_ONLINE_MODEL.id,
+          name: IDEAL_ONLINE_MODEL.name,
+          url: IDEAL_ONLINE_MODEL.url,
+          format: IDEAL_ONLINE_MODEL.format,
+        },
+        (pct) => setDownloadPct(pct),
+      );
+      setIdealCached(true);
+      setActiveOnlineModel(IDEAL_ONLINE_MODEL.id);
+      setNotice('تم تحميل المجسم المثالي من النت وحفظه للأبد على جهازك');
+      onClose();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'تعذر تحميل المجسم من النت';
+      setNotice(msg);
+    } finally {
+      setDownloadingIdeal(false);
+      setDownloadPct(0);
+    }
+  };
 
   const filtered = allDesignedCharacters.filter((item) => {
     if (!search.trim()) return true;
@@ -62,7 +120,7 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
               <Sparkles className="w-4 h-4" />
             </div>
             <div>
-              <h2 className="text-sm font-bold text-white">التصميمات السابقة</h2>
+              <h2 className="text-sm font-bold text-white">القائمة والتصميمات</h2>
               <p className="text-[11px] text-slate-400">
                 {allDesignedCharacters.length} شخصية مسجلة تلقائياً
               </p>
@@ -78,18 +136,100 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
         </div>
 
         {/* Quick Launch Action Tiles */}
-        <div className="p-3 border-b border-white/5 space-y-2 bg-[#141420]">
+        <div className="p-3 border-b border-white/5 space-y-2.5 bg-[#141420]">
+          {/* Clear Ideal Model Download Button with Preview Portrait */}
+          <div className="rounded-xl border border-[#d4af37]/45 bg-[#191928] p-2.5 space-y-2">
+            <div className="flex items-center gap-2.5">
+              <div className="w-12 h-12 rounded-lg overflow-hidden border border-[#d4af37]/35 bg-[#0a0a12] shrink-0">
+                <img
+                  src={IDEAL_ONLINE_MODEL.previewUrl}
+                  alt={IDEAL_ONLINE_MODEL.name}
+                  referrerPolicy="no-referrer"
+                  className="w-full h-full object-cover"
+                />
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="text-xs font-bold text-white truncate">
+                  {IDEAL_ONLINE_MODEL.name}
+                </div>
+                <div className="text-[10px] text-slate-300 mt-0.5 flex items-center gap-1.5">
+                  <span>{IDEAL_ONLINE_MODEL.format}</span>
+                  <span aria-hidden="true">·</span>
+                  <span className="font-mono tabular-nums">{IDEAL_ONLINE_MODEL.sizeLabel}</span>
+                </div>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              disabled={downloadingIdeal}
+              onClick={handleIdealModelDownload}
+              className={`w-full min-h-[44px] flex items-center justify-center gap-2 rounded-xl px-3 py-2 text-xs font-extrabold transition-all cursor-pointer disabled:opacity-70 ${
+                isIdealActive
+                  ? 'bg-emerald-500 text-[#09090e] shadow-md'
+                  : idealCached
+                    ? 'bg-emerald-500/20 border border-emerald-500/50 text-emerald-200 hover:bg-emerald-500/30'
+                    : 'bg-gradient-to-r from-[#f3d778] to-[#d4af37] text-[#09090e] shadow-md hover:brightness-105'
+              }`}
+            >
+              {downloadingIdeal ? (
+                <span>جاري تحميل المجسم المثالي... {downloadPct}%</span>
+              ) : isIdealActive ? (
+                <>
+                  <Check className="w-4 h-4 shrink-0" />
+                  <span>المجسم المثالي مُفعّل (يعمل أوفلاين)</span>
+                </>
+              ) : idealCached ? (
+                <>
+                  <Check className="w-4 h-4 shrink-0" />
+                  <span>تفعيل المجسم المثالي المحفوظ (أوفلاين)</span>
+                </>
+              ) : (
+                <>
+                  <CloudDownload className="w-4 h-4 shrink-0" />
+                  <span>تحميل المجسم المثالي من النت</span>
+                </>
+              )}
+            </button>
+
+            {downloadingIdeal && (
+              <div className="w-full h-1.5 rounded-full bg-white/10 overflow-hidden">
+                <div
+                  className="h-full bg-[#f3d778] transition-all duration-150"
+                  style={{ width: `${downloadPct}%` }}
+                />
+              </div>
+            )}
+
+            {(isIdealActive || activeOnlineModelId || customModelName) && (
+              <div className="flex justify-end px-0.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCustomModel(null, null);
+                    setActiveOnlineModel(null);
+                    setNotice('تم الرجوع للمجسم المدمج');
+                    onClose();
+                  }}
+                  className="inline-flex items-center gap-1 text-[10px] text-[#f3d778] hover:underline font-semibold cursor-pointer shrink-0"
+                >
+                  <HardDrive className="w-3 h-3" />
+                  <span>استخدام المدمج</span>
+                </button>
+              </div>
+            )}
+          </div>
+
           <button
             type="button"
             onClick={() => {
-              setTestMotion('run');
-              setIsTestingMotion(true);
+              setActivePage('play');
               onClose();
             }}
-            className="w-full min-h-[44px] flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#d4af37] to-[#b48a1e] px-4 py-2 text-xs font-black text-[#09090e] shadow-md hover:brightness-110 active:scale-98 transition-all cursor-pointer"
+            className="w-full min-h-[44px] flex items-center justify-center gap-2 rounded-xl border border-[#d4af37]/50 bg-[#d4af37]/15 px-4 py-2 text-xs font-extrabold text-[#f3d778] hover:bg-[#d4af37]/25 active:scale-98 transition-all cursor-pointer"
           >
             <Play className="w-4 h-4 fill-current" />
-            <span>بدء اختبار حركة الشخصية (جري، قفز...)</span>
+            <span>فتح صفحة التشغيل والتحكم (عصاتين تحكم)</span>
           </button>
 
           <div className="grid grid-cols-2 gap-1.5">

@@ -21,20 +21,64 @@ import {
   SKIN_COLORS,
 } from '../data/catalogs';
 import {
+  AppPageId,
   BodyPresetId,
   CameraPresetId,
   CharacterConfig,
   EditorTabId,
+  ExternalColorOverrides,
   JointPoseConfig,
+  PlayKeyAction,
+  PlayKeyBindings,
   PoseId,
   SavedCharacter,
   TestMotionId,
 } from '../types/character';
+import { playInput, resetPlayInputState } from '../utils/playInput';
 
 const STORAGE_KEY = 'karins_saved_characters_v1';
 const DRAFT_STORAGE_KEY = 'karins_active_draft_v2';
 const ALL_DESIGNED_KEY = 'karins_all_designed_v2';
 const ACTIVE_ONLINE_MODEL_KEY = 'karins_active_online_model_v1';
+const PLAY_KEYS_STORAGE_KEY = 'karins_play_keys_v1';
+
+export const DEFAULT_PLAY_KEY_BINDINGS: PlayKeyBindings = {
+  forward: 'KeyW',
+  backward: 'KeyS',
+  left: 'KeyA',
+  right: 'KeyD',
+  jump: 'Space',
+  sprint: 'ShiftLeft',
+};
+
+export const DEFAULT_EXTERNAL_COLOR_OVERRIDES: ExternalColorOverrides = {
+  skin: false,
+  eyes: false,
+  hair: false,
+  outfit: false,
+  pants: false,
+  shoes: false,
+  accent: false,
+};
+
+function readPlayKeyBindings(): PlayKeyBindings {
+  try {
+    const raw = localStorage.getItem(PLAY_KEYS_STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_PLAY_KEY_BINDINGS };
+    const parsed = JSON.parse(raw);
+    return { ...DEFAULT_PLAY_KEY_BINDINGS, ...parsed };
+  } catch {
+    return { ...DEFAULT_PLAY_KEY_BINDINGS };
+  }
+}
+
+function writePlayKeyBindings(bindings: PlayKeyBindings) {
+  try {
+    localStorage.setItem(PLAY_KEYS_STORAGE_KEY, JSON.stringify(bindings));
+  } catch {
+    // ignore
+  }
+}
 
 function readActiveOnlineModelId(): string | null {
   try {
@@ -251,12 +295,22 @@ interface CharacterStoreState {
   customModelUrl: string | null;
   customModelName: string | null;
   activeOnlineModelId: string | null;
+  useExternalOriginalHair: boolean;
+  useExternalOriginalOutfit: boolean;
+  externalColorOverrides: ExternalColorOverrides;
   lastNotice: string | null;
+  activePage: AppPageId;
   isTestingMotion: boolean;
   testMotion: TestMotionId;
+  playSprintMode: boolean;
+  playKeyBindings: PlayKeyBindings;
 
+  setActivePage: (page: AppPageId) => void;
   setIsTestingMotion: (val: boolean) => void;
   setTestMotion: (motion: TestMotionId) => void;
+  setPlaySprintMode: (val: boolean) => void;
+  setPlayKeyBinding: (action: PlayKeyAction, code: string) => void;
+  resetPlayKeyBindings: () => void;
 
   setConfig: (partial: Partial<CharacterConfig>) => void;
   setJoint: <K extends keyof JointPoseConfig>(key: K, value: number) => void;
@@ -271,6 +325,10 @@ interface CharacterStoreState {
   setShowLeva: (value: boolean) => void;
   setCustomModel: (url: string | null, name: string | null) => void;
   setActiveOnlineModel: (id: string | null) => void;
+  setUseExternalOriginalHair: (val: boolean) => void;
+  setUseExternalOriginalOutfit: (val: boolean) => void;
+  resetExternalColorOverride: (keys: (keyof ExternalColorOverrides)[]) => void;
+  resetExternalToDefault: () => void;
   loadImportedDna: (dna: Partial<CharacterConfig>) => void;
   setNotice: (msg: string | null) => void;
 
@@ -326,12 +384,46 @@ export const useCharacterStore = create<CharacterStoreState>((set, get) => ({
   customModelUrl: null,
   customModelName: null,
   activeOnlineModelId: readActiveOnlineModelId(),
+  useExternalOriginalHair: true,
+  useExternalOriginalOutfit: true,
+  externalColorOverrides: { ...DEFAULT_EXTERNAL_COLOR_OVERRIDES },
   lastNotice: null,
+  activePage: 'studio',
   isTestingMotion: false,
   testMotion: 'idle',
+  playSprintMode: false,
+  playKeyBindings: readPlayKeyBindings(),
 
-  setIsTestingMotion: (isTestingMotion) => set({ isTestingMotion }),
+  setActivePage: (activePage) => {
+    resetPlayInputState();
+    set({
+      activePage,
+      playSprintMode: false,
+      isTestingMotion: activePage === 'play',
+      testMotion: 'idle',
+    });
+  },
+  setIsTestingMotion: (isTestingMotion) =>
+    set({
+      isTestingMotion,
+      activePage: isTestingMotion ? 'play' : 'studio',
+    }),
   setTestMotion: (testMotion) => set({ testMotion, isTestingMotion: true }),
+  setPlaySprintMode: (playSprintMode) => {
+    playInput.sprintEnabled = playSprintMode;
+    set({ playSprintMode });
+  },
+  setPlayKeyBinding: (action, code) =>
+    set((state) => {
+      const next = { ...state.playKeyBindings, [action]: code };
+      writePlayKeyBindings(next);
+      return { playKeyBindings: next };
+    }),
+  resetPlayKeyBindings: () => {
+    const next = { ...DEFAULT_PLAY_KEY_BINDINGS };
+    writePlayKeyBindings(next);
+    set({ playKeyBindings: next });
+  },
 
   setConfig: (partial) => {
     set((state) => {
@@ -341,7 +433,35 @@ export const useCharacterStore = create<CharacterStoreState>((set, get) => ({
         writeActiveOnlineModelId(null);
         return { config: nextConfig, activeOnlineModelId: null };
       }
-      return { config: nextConfig };
+
+      const isExt = Boolean(state.activeOnlineModelId || state.customModelUrl);
+      if (!isExt) {
+        return { config: nextConfig };
+      }
+
+      const nextOverrides = { ...state.externalColorOverrides };
+      if (partial.skinColor !== undefined) nextOverrides.skin = true;
+      if (partial.eyeColor !== undefined) nextOverrides.eyes = true;
+      if (partial.hairColor !== undefined) nextOverrides.hair = true;
+      if (partial.outfitColor !== undefined) nextOverrides.outfit = true;
+      if (partial.pantsColor !== undefined) nextOverrides.pants = true;
+      if (partial.shoesColor !== undefined) nextOverrides.shoes = true;
+      if (partial.outfitAccentColor !== undefined) nextOverrides.accent = true;
+
+      const nextOriginalOutfit =
+        partial.outfitId !== undefined ||
+        partial.pantsStyle !== undefined ||
+        partial.shoesStyle !== undefined ||
+        partial.sleeveStyle !== undefined ||
+        partial.showHarness !== undefined
+          ? false
+          : state.useExternalOriginalOutfit;
+
+      return {
+        config: nextConfig,
+        externalColorOverrides: nextOverrides,
+        useExternalOriginalOutfit: nextOriginalOutfit,
+      };
     });
   },
 
@@ -459,7 +579,14 @@ export const useCharacterStore = create<CharacterStoreState>((set, get) => ({
   setCustomModel: (customModelUrl, customModelName) => {
     if (customModelUrl) {
       writeActiveOnlineModelId(null);
-      set({ customModelUrl, customModelName, activeOnlineModelId: null });
+      set({
+        customModelUrl,
+        customModelName,
+        activeOnlineModelId: null,
+        useExternalOriginalHair: true,
+        useExternalOriginalOutfit: true,
+        externalColorOverrides: { ...DEFAULT_EXTERNAL_COLOR_OVERRIDES },
+      });
     } else {
       set({ customModelUrl, customModelName });
     }
@@ -468,7 +595,36 @@ export const useCharacterStore = create<CharacterStoreState>((set, get) => ({
     writeActiveOnlineModelId(activeOnlineModelId);
     set({
       activeOnlineModelId,
+      useExternalOriginalHair: true,
+      useExternalOriginalOutfit: true,
+      externalColorOverrides: { ...DEFAULT_EXTERNAL_COLOR_OVERRIDES },
       ...(activeOnlineModelId ? { customModelUrl: null, customModelName: null } : {}),
+    });
+  },
+  setUseExternalOriginalHair: (useExternalOriginalHair) => set({ useExternalOriginalHair }),
+  setUseExternalOriginalOutfit: (useExternalOriginalOutfit) => set({ useExternalOriginalOutfit }),
+  resetExternalColorOverride: (keys) =>
+    set((state) => {
+      const next = { ...state.externalColorOverrides };
+      for (const k of keys) next[k] = false;
+      return { externalColorOverrides: next };
+    }),
+  resetExternalToDefault: () => {
+    const nextConfig: CharacterConfig = {
+      ...DEFAULT_CHARACTER_CONFIG,
+      eyeExpression: 'neutral',
+      mouthExpression: 'neutral',
+      browExpression: 'neutral',
+      pose: 'idle',
+      joints: { ...DEFAULT_JOINTS },
+    };
+    queueAutoDraftSave(nextConfig, set, get);
+    set({
+      config: nextConfig,
+      useExternalOriginalHair: true,
+      useExternalOriginalOutfit: true,
+      externalColorOverrides: { ...DEFAULT_EXTERNAL_COLOR_OVERRIDES },
+      lastNotice: 'تم إرجاع الشخصية المُنزّلة إلى حالتها الافتراضية الأصلية',
     });
   },
 
@@ -546,7 +702,27 @@ export const useCharacterStore = create<CharacterStoreState>((set, get) => ({
       joints: { ...POSE_PRESETS[pose] },
     };
 
+    const state = get();
+    const isExt = Boolean(state.activeOnlineModelId || state.customModelUrl);
     queueAutoDraftSave(nextConfig, set, get);
+    if (isExt) {
+      set({
+        config: nextConfig,
+        useExternalOriginalHair: Math.random() > 0.35,
+        useExternalOriginalOutfit: Math.random() > 0.35,
+        externalColorOverrides: {
+          skin: Math.random() > 0.5,
+          eyes: true,
+          hair: true,
+          outfit: true,
+          pants: true,
+          shoes: true,
+          accent: true,
+        },
+      });
+      return;
+    }
+
     writeActiveOnlineModelId(null);
     set({
       customModelUrl: null,
@@ -557,6 +733,11 @@ export const useCharacterStore = create<CharacterStoreState>((set, get) => ({
   },
 
   resetCharacter: () => {
+    const state = get();
+    if (state.activeOnlineModelId || state.customModelUrl) {
+      state.resetExternalToDefault();
+      return;
+    }
     const nextConfig: CharacterConfig = {
       ...DEFAULT_CHARACTER_CONFIG,
       joints: { ...POSE_PRESETS.confident },

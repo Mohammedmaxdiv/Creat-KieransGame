@@ -1,0 +1,31 @@
+{
+  "id": "/",
+  "name": "KARINS - مصمم الشخصيات",
+  "short_name": "KARINS",
+  "description": "تطبيق تصميم شخصيات أنمي ثلاثية الأبعاد للعبة KARINS يعمل أوفلاين بالكامل مع دعم VRM و GLB.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "theme_color": "#09090e",
+  "background_color": "#030710",
+  "icons": [
+    {
+      "src": "/pwa-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-maskable-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

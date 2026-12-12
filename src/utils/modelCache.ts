@@ -1,4 +1,7 @@
 import { OnlineModelOption, CachedModelMeta } from '../types/character';
+import previewVrm1 from '../assets/images/model_preview_vrm1_1797070708571.jpg';
+import previewSeedSan from '../assets/images/model_preview_seedsan_1797070706951.jpg';
+import previewAlicia from '../assets/images/model_preview_alicia_1797070709225.jpg';
 
 export const ONLINE_MODELS: OnlineModelOption[] = [
   {
@@ -6,6 +9,7 @@ export const ONLINE_MODELS: OnlineModelOption[] = [
     name: 'نموذج أنمي احترافي (VRM 1.0)',
     subtitle: 'شخصية أنمي عالية التفاصيل بحركة فيزيائية للشعر والملابس',
     url: 'https://cdn.jsdelivr.net/gh/pixiv/three-vrm@dev/packages/three-vrm/examples/models/VRM1_Constraint_Twist_Sample.vrm',
+    previewUrl: previewVrm1,
     format: 'VRM',
     sizeLabel: '10.3 MB',
     defaultGender: 'female',
@@ -15,6 +19,7 @@ export const ONLINE_MODELS: OnlineModelOption[] = [
     name: 'سيد-سان (VRM الرسمي)',
     subtitle: 'مجسم أنمي قياسي كامل مع تعبيرات وجه وحركة مفاصل كاملة',
     url: 'https://cdn.jsdelivr.net/gh/vrm-c/vrm-specification@master/samples/Seed-san/vrm/Seed-san.vrm',
+    previewUrl: previewSeedSan,
     format: 'VRM',
     sizeLabel: '10.4 MB',
     defaultGender: 'female',
@@ -24,6 +29,7 @@ export const ONLINE_MODELS: OnlineModelOption[] = [
     name: 'أليسيا سوليد (أنمي كلاسيك)',
     subtitle: 'نموذج أنمي ثلاثي الأبعاد محبوب وخفيف مع فيزياء شعر مرنة',
     url: 'https://cdn.jsdelivr.net/gh/vrm-c/UniVRM@master/Tests/Models/Alicia_vrm-0.51/AliciaSolid_vrm-0.51.vrm',
+    previewUrl: previewAlicia,
     format: 'VRM',
     sizeLabel: '7.5 MB',
     defaultGender: 'female',

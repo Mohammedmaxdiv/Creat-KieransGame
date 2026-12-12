@@ -10,13 +10,15 @@ import {
   UserCheck,
   RefreshCw,
   Menu,
+  Play,
+  Palette,
 } from 'lucide-react';
 import { Viewport3D, Viewport3DHandle } from './components/Viewport3D';
 import { ControlPanel, PanelDockMode } from './components/ControlPanel';
 import { LevaSlidersPanel } from './components/LevaSlidersPanel';
 import { SaveCharacterModal, SavedGalleryModal } from './components/SavedGalleryModal';
 import { SidebarDrawer } from './components/SidebarDrawer';
-import { MotionTestControls } from './components/MotionTestControls';
+import { PlayArenaControls } from './components/PlayArenaControls';
 import { useCharacterStore } from './store/characterStore';
 
 export default function App() {
@@ -27,12 +29,14 @@ export default function App() {
   const cameraPreset = useCharacterStore((s) => s.cameraPreset);
   const autoRotate = useCharacterStore((s) => s.autoRotate);
   const showLeva = useCharacterStore((s) => s.showLeva);
+  const activePage = useCharacterStore((s) => s.activePage);
   const designedCount = useCharacterStore((s) => s.allDesignedCharacters.length);
   const lastNotice = useCharacterStore((s) => s.lastNotice);
 
   const setCameraPreset = useCharacterStore((s) => s.setCameraPreset);
   const setAutoRotate = useCharacterStore((s) => s.setAutoRotate);
   const setShowLeva = useCharacterStore((s) => s.setShowLeva);
+  const setActivePage = useCharacterStore((s) => s.setActivePage);
   const randomizeCharacter = useCharacterStore((s) => s.randomizeCharacter);
   const resetCharacter = useCharacterStore((s) => s.resetCharacter);
   const setNotice = useCharacterStore((s) => s.setNotice);
@@ -87,18 +91,46 @@ export default function App() {
   return (
     <div dir="rtl" className="karins-app-shell bg-[#09090e] text-[#f8fafc] select-none">
       {/* Top Studio Header */}
-      <header className="shrink-0 relative z-30 flex items-center justify-between gap-2 px-3 sm:px-5 pt-[max(0.375rem,env(safe-area-inset-top))] pb-1.5 sm:py-2 border-b border-[#d4af37]/20 bg-[#0e0e16]">
-        <div className="flex items-center gap-2 min-w-0">
+      <header className="shrink-0 relative z-30 flex items-center justify-between gap-1.5 sm:gap-2 px-2 sm:px-5 pt-[max(0.375rem,env(safe-area-inset-top))] pb-1.5 sm:py-2 border-b border-[#d4af37]/20 bg-[#0e0e16]">
+        <div className="flex items-center gap-2 min-w-0 shrink-0">
           <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-gradient-to-br from-[#f3d778] to-[#b48a1e] flex items-center justify-center text-[#09090e] font-black text-sm sm:text-base shadow-md shrink-0">
             K
           </div>
-          <h1 className="text-sm sm:text-base font-extrabold tracking-tight text-white whitespace-nowrap truncate">
-            KARINS <span className="hidden sm:inline text-[#f3d778] font-semibold">- مصمم الشخصيات</span>
+          <h1 className="hidden sm:block text-sm sm:text-base font-extrabold tracking-tight text-white whitespace-nowrap truncate">
+            KARINS <span className="hidden md:inline text-[#f3d778] font-semibold">- مصمم الشخصيات</span>
           </h1>
         </div>
 
+        {/* Primary Page Switcher inside Navbar: Studio Design vs Play Arena */}
+        <nav aria-label="التنقل الرئيسي" className="flex items-center gap-1 rounded-xl border border-white/10 bg-[#161622] p-1 shrink-0">
+          <button
+            type="button"
+            onClick={() => setActivePage('studio')}
+            className={`min-h-[32px] sm:min-h-[34px] inline-flex items-center gap-1.5 rounded-lg px-2 sm:px-3 py-1 text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              activePage === 'studio'
+                ? 'bg-[#d4af37] text-[#09090e]'
+                : 'text-slate-300 hover:text-white'
+            }`}
+          >
+            <Palette className="w-3.5 h-3.5" />
+            <span>التصميم</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActivePage('play')}
+            className={`min-h-[32px] sm:min-h-[34px] inline-flex items-center gap-1.5 rounded-lg px-2 sm:px-3 py-1 text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              activePage === 'play'
+                ? 'bg-[#d4af37] text-[#09090e]'
+                : 'text-slate-300 hover:text-white'
+            }`}
+          >
+            <Play className="w-3.5 h-3.5 fill-current" />
+            <span>التشغيل</span>
+          </button>
+        </nav>
+
         {/* Action Toolbar */}
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
           <button
             type="button"
             onClick={randomizeCharacter}
@@ -113,10 +145,10 @@ export default function App() {
             type="button"
             onClick={handleOpenSave}
             title="حفظ الشخصية"
-            className="min-h-[40px] inline-flex items-center gap-1.5 rounded-xl bg-[#d4af37] px-3 sm:px-3.5 py-1.5 text-xs font-bold text-[#09090e] hover:bg-[#f3d778] active:scale-95 transition-all whitespace-nowrap cursor-pointer"
+            className="min-h-[36px] min-w-[36px] sm:min-h-[40px] inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#d4af37] px-2.5 sm:px-3.5 py-1.5 text-xs font-bold text-[#09090e] hover:bg-[#f3d778] active:scale-95 transition-all whitespace-nowrap cursor-pointer"
           >
             <Save className="w-4 h-4" />
-            <span>حفظ</span>
+            <span className="hidden sm:inline">حفظ</span>
           </button>
 
           {/* Export VRM / GLB */}
@@ -126,11 +158,11 @@ export default function App() {
               disabled={exporting}
               title="تصدير VRM / GLB"
               onClick={() => setExportMenuOpen((prev) => !prev)}
-              className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center gap-1.5 rounded-xl border border-white/15 bg-[#181824] px-2.5 sm:px-3 py-1.5 text-xs font-semibold text-white hover:border-[#d4af37]/60 transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50"
+              className="min-h-[36px] min-w-[36px] sm:min-h-[40px] sm:min-w-[40px] inline-flex items-center justify-center gap-1.5 rounded-xl border border-white/15 bg-[#181824] px-2 sm:px-3 py-1.5 text-xs font-semibold text-white hover:border-[#d4af37]/60 transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50"
             >
               <Download className="w-4 h-4 text-[#f3d778]" />
-              <span className="hidden md:inline">{exporting ? 'جاري التصدير...' : 'تصدير VRM / GLB'}</span>
-              <span className="hidden sm:inline md:hidden">تصدير</span>
+              <span className="hidden lg:inline">{exporting ? 'جاري التصدير...' : 'تصدير VRM / GLB'}</span>
+              <span className="hidden sm:inline lg:hidden">تصدير</span>
             </button>
 
             {exportMenuOpen && (
@@ -156,8 +188,8 @@ export default function App() {
           <button
             type="button"
             onClick={() => setSidebarDrawerOpen(true)}
-            title="التصميمات السابقة واختبار الحركة"
-            className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-xl border border-[#d4af37]/40 bg-[#181824] px-2.5 py-1.5 text-[#f3d778] hover:bg-[#d4af37]/15 transition-colors cursor-pointer"
+            title="القائمة وتحميل المجسم المثالي"
+            className="min-h-[36px] min-w-[36px] sm:min-h-[40px] sm:min-w-[40px] inline-flex items-center justify-center rounded-xl border border-[#d4af37]/40 bg-[#181824] px-2 sm:px-2.5 py-1.5 text-[#f3d778] hover:bg-[#d4af37]/15 transition-colors cursor-pointer"
           >
             <Menu className="w-4 h-4" />
           </button>
@@ -166,10 +198,10 @@ export default function App() {
             type="button"
             onClick={() => setGalleryOpen(true)}
             title="قائمة شخصياتي"
-            className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center gap-1 rounded-xl border border-white/15 bg-[#181824] px-2.5 sm:px-3 py-1.5 text-xs font-medium text-slate-200 hover:border-white/30 transition-colors whitespace-nowrap cursor-pointer"
+            className="min-h-[36px] min-w-[36px] sm:min-h-[40px] sm:min-w-[40px] inline-flex items-center justify-center gap-1 rounded-xl border border-white/15 bg-[#181824] px-2 sm:px-3 py-1.5 text-xs font-medium text-slate-200 hover:border-white/30 transition-colors whitespace-nowrap cursor-pointer"
           >
             <FolderHeart className="w-4 h-4 text-[#f3d778]" />
-            <span>شخصياتي</span>
+            <span className="hidden md:inline">شخصياتي</span>
             <span className="font-mono text-[11px] tabular-nums text-[#f3d778]">({designedCount})</span>
           </button>
 
@@ -205,72 +237,76 @@ export default function App() {
         <section className="absolute inset-0 w-full h-full overflow-hidden">
           <Viewport3D ref={viewportRef} />
 
-          {/* Mobile Quick-Actions (Random & Reset) */}
-          <div className="sm:hidden absolute top-2.5 left-2.5 z-10 flex flex-col gap-2">
-            <button
-              type="button"
-              onClick={randomizeCharacter}
-              title="شخصية عشوائية"
-              className="w-10 h-10 rounded-xl border border-[#d4af37]/40 bg-[#101018] flex items-center justify-center text-[#f3d778] shadow-lg active:scale-95 transition-transform cursor-pointer"
-            >
-              <Shuffle className="w-4 h-4" />
-            </button>
-            <button
-              type="button"
-              onClick={resetCharacter}
-              title="إعادة ضبط"
-              className="w-10 h-10 rounded-xl border border-white/15 bg-[#101018] flex items-center justify-center text-slate-300 shadow-lg active:scale-95 transition-transform cursor-pointer"
-            >
-              <RotateCcw className="w-4 h-4" />
-            </button>
-          </div>
+          {activePage === 'studio' && (
+            <>
+              {/* Mobile Quick-Actions (Random & Reset) */}
+              <div className="sm:hidden absolute top-2.5 left-2.5 z-10 flex flex-col gap-2">
+                <button
+                  type="button"
+                  onClick={randomizeCharacter}
+                  title="شخصية عشوائية"
+                  className="w-10 h-10 rounded-xl border border-[#d4af37]/40 bg-[#101018] flex items-center justify-center text-[#f3d778] shadow-lg active:scale-95 transition-transform cursor-pointer"
+                >
+                  <Shuffle className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={resetCharacter}
+                  title="إعادة ضبط"
+                  className="w-10 h-10 rounded-xl border border-white/15 bg-[#101018] flex items-center justify-center text-slate-300 shadow-lg active:scale-95 transition-transform cursor-pointer"
+                >
+                  <RotateCcw className="w-4 h-4" />
+                </button>
+              </div>
 
-          {/* Camera Preset Bar (positioned cleanly away from top/bottom docked sheet) */}
-          <div
-            className={`pointer-events-none absolute inset-x-0 flex items-center justify-center px-2 z-10 transition-all ${
-              dockMode === 'top' && mobilePanelOpen ? 'bottom-16' : 'top-2.5'
-            }`}
-          >
-            <div className="pointer-events-auto flex items-center gap-0.5 sm:gap-1 rounded-xl border border-[#d4af37]/30 bg-[#101018] p-1 shadow-xl">
-              {[
-                { id: 'full' as const, label: 'كامل الجسم', shortLabel: 'كامل', icon: UserCheck },
-                { id: 'face' as const, label: 'الوجه', shortLabel: 'الوجه', icon: Eye },
-                { id: 'back' as const, label: 'الخلف', shortLabel: 'الخلف', icon: RotateCcw },
-              ].map((cam) => {
-                const Icon = cam.icon;
-                const active = cameraPreset === cam.id;
-                return (
+              {/* Camera Preset Bar (positioned cleanly away from top/bottom docked sheet) */}
+              <div
+                className={`pointer-events-none absolute inset-x-0 flex items-center justify-center px-2 z-10 transition-all ${
+                  dockMode === 'top' && mobilePanelOpen ? 'bottom-16' : 'top-2.5'
+                }`}
+              >
+                <div className="pointer-events-auto flex items-center gap-0.5 sm:gap-1 rounded-xl border border-[#d4af37]/30 bg-[#101018] p-1 shadow-xl">
+                  {[
+                    { id: 'full' as const, label: 'كامل الجسم', shortLabel: 'كامل', icon: UserCheck },
+                    { id: 'face' as const, label: 'الوجه', shortLabel: 'الوجه', icon: Eye },
+                    { id: 'back' as const, label: 'الخلف', shortLabel: 'الخلف', icon: RotateCcw },
+                  ].map((cam) => {
+                    const Icon = cam.icon;
+                    const active = cameraPreset === cam.id;
+                    return (
+                      <button
+                        key={cam.id}
+                        type="button"
+                        onClick={() => setCameraPreset(cam.id)}
+                        className={`min-h-[34px] inline-flex items-center gap-1 rounded-lg px-2 sm:px-3 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                          active
+                            ? 'bg-[#d4af37] text-[#09090e] font-bold'
+                            : 'text-slate-300 hover:bg-white/10'
+                        }`}
+                      >
+                        <Icon className="w-3.5 h-3.5" />
+                        <span className="hidden sm:inline">{cam.label}</span>
+                        <span className="sm:hidden">{cam.shortLabel}</span>
+                      </button>
+                    );
+                  })}
+
                   <button
-                    key={cam.id}
                     type="button"
-                    onClick={() => setCameraPreset(cam.id)}
+                    onClick={() => setAutoRotate(!autoRotate)}
                     className={`min-h-[34px] inline-flex items-center gap-1 rounded-lg px-2 sm:px-3 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                      active
-                        ? 'bg-[#d4af37] text-[#09090e] font-bold'
+                      autoRotate
+                        ? 'bg-[#7c3aed] text-white font-semibold'
                         : 'text-slate-300 hover:bg-white/10'
                     }`}
                   >
-                    <Icon className="w-3.5 h-3.5" />
-                    <span className="hidden sm:inline">{cam.label}</span>
-                    <span className="sm:hidden">{cam.shortLabel}</span>
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    <span>دوران</span>
                   </button>
-                );
-              })}
-
-              <button
-                type="button"
-                onClick={() => setAutoRotate(!autoRotate)}
-                className={`min-h-[34px] inline-flex items-center gap-1 rounded-lg px-2 sm:px-3 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  autoRotate
-                    ? 'bg-[#7c3aed] text-white font-semibold'
-                    : 'text-slate-300 hover:bg-white/10'
-                }`}
-              >
-                <RefreshCw className="w-3.5 h-3.5" />
-                <span>دوران</span>
-              </button>
-            </div>
-          </div>
+                </div>
+              </div>
+            </>
+          )}
 
           {/* Notification Toast */}
           {lastNotice && (
@@ -282,13 +318,17 @@ export default function App() {
           )}
         </section>
 
-        <ControlPanel
-          mobileOpen={mobilePanelOpen}
-          onMobileOpenChange={setMobilePanelOpen}
-          dockMode={dockMode}
-          onDockModeChange={setDockMode}
-          studioBoundsRef={studioBoundsRef}
-        />
+        {activePage === 'play' ? (
+          <PlayArenaControls />
+        ) : (
+          <ControlPanel
+            mobileOpen={mobilePanelOpen}
+            onMobileOpenChange={setMobilePanelOpen}
+            dockMode={dockMode}
+            onDockModeChange={setDockMode}
+            studioBoundsRef={studioBoundsRef}
+          />
+        )}
       </main>
 
       {/* Studio Footer */}
@@ -297,7 +337,7 @@ export default function App() {
         <span>KARINS Studio · يعمل أوفلاين</span>
       </footer>
 
-      <LevaSlidersPanel />
+      {activePage === 'studio' && <LevaSlidersPanel />}
 
       <SaveCharacterModal
         isOpen={saveModalOpen}
@@ -317,8 +357,6 @@ export default function App() {
         onOpenSaveModal={() => setSaveModalOpen(true)}
         onOpenFullGallery={() => setGalleryOpen(true)}
       />
-
-      <MotionTestControls />
     </div>
   );
 }

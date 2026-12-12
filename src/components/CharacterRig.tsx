@@ -3,7 +3,7 @@ import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { GLTF, GLTFLoader } from 'three-stdlib';
 import { VRM, VRMHumanBoneName, VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm';
-import { BASE_MODELS, BODY_PRESETS } from '../data/catalogs';
+import { BASE_MODELS, BODY_PRESETS, DEFAULT_JOINTS } from '../data/catalogs';
 import { useCharacterStore } from '../store/characterStore';
 import { createAnimeEyeTexture } from '../three/proceduralTextures';
 import {
@@ -16,6 +16,16 @@ import {
   getCachedModelBuffer,
   ONLINE_MODELS,
 } from '../utils/modelCache';
+import { playInput } from '../utils/playInput';
+import {
+  applyExternalVrmHairVisibility,
+  applyExternalVrmMaterials,
+  applyExternalVrmProportions,
+  buildExternalLowerGarments,
+  captureExternalVrmContext,
+  createBindAlignedBoneMount,
+  ExternalVrmContext,
+} from '../three/externalVrmCustomizer';
 
 interface CharacterRigProps {
   exportRootRef: React.MutableRefObject<THREE.Group | null>;
@@ -36,6 +46,7 @@ const CUSTOM_ATTACHMENT_NAMES = new Set([
   'CustomOutfitRForearm',
   'CustomOutfitLThigh',
   'CustomOutfitRThigh',
+  'CustomOutfitExtLeg',
   'CustomHeadAccessories',
   'CustomNeckAccessories',
 ]);
@@ -157,6 +168,7 @@ interface CachedSceneData {
   sceneRoot: THREE.Object3D;
   bones: BoneMap;
   isExternalModel: boolean;
+  externalCtx: ExternalVrmContext | null;
   baseHeightScale: number;
   groundOffsetY: number;
   restHipsY: number;
@@ -173,6 +185,10 @@ export const CharacterRig: React.FC<CharacterRigProps> = ({
   const config = useCharacterStore((s) => s.config);
   const customModelUrl = useCharacterStore((s) => s.customModelUrl);
   const activeOnlineModelId = useCharacterStore((s) => s.activeOnlineModelId);
+  const useExternalOriginalHair = useCharacterStore((s) => s.useExternalOriginalHair);
+  const useExternalOriginalOutfit = useCharacterStore((s) => s.useExternalOriginalOutfit);
+  const externalColorOverrides = useCharacterStore((s) => s.externalColorOverrides);
+  const activePage = useCharacterStore((s) => s.activePage);
   const isTestingMotion = useCharacterStore((s) => s.isTestingMotion);
   const testMotion = useCharacterStore((s) => s.testMotion);
 
@@ -180,6 +196,7 @@ export const CharacterRig: React.FC<CharacterRigProps> = ({
   const [isExternalActive, setIsExternalActive] = useState(false);
   const vrmRef = useRef<VRM | null>(null);
   const bonesRef = useRef<BoneMap>({});
+  const externalCtxRef = useRef<ExternalVrmContext | null>(null);
   const metaRef = useRef<{
     isExternalModel: boolean;
     baseHeightScale: number;
@@ -219,6 +236,7 @@ export const CharacterRig: React.FC<CharacterRigProps> = ({
       const cached = MODEL_CACHE.get(cacheKey)!;
       vrmRef.current = cached.vrm;
       bonesRef.current = cached.bones;
+      externalCtxRef.current = cached.externalCtx;
       metaRef.current = {
         isExternalModel: cached.isExternalModel,
         baseHeightScale: cached.baseHeightScale,
@@ -316,12 +334,14 @@ export const CharacterRig: React.FC<CharacterRigProps> = ({
       }
 
       const bones = resolveBones(sceneRoot, vrm, isExternalModel);
+      const externalCtx = isExternalModel ? captureExternalVrmContext(sceneRoot, vrm) : null;
       const restHipsY = bones.hips ? bones.hips.position.y : 0.925;
       const restChestY = bones.chest ? bones.chest.position.y : 0.21;
       const restHeadY = bones.head ? bones.head.position.y : 0.065;
 
       vrmRef.current = vrm;
       bonesRef.current = bones;
+      externalCtxRef.current = externalCtx;
       metaRef.current = {
         isExternalModel,
         baseHeightScale,
@@ -337,6 +357,7 @@ export const CharacterRig: React.FC<CharacterRigProps> = ({
           sceneRoot,
           bones,
           isExternalModel,
+          externalCtx,
           baseHeightScale,
           groundOffsetY,
           restHipsY,
@@ -406,7 +427,18 @@ export const CharacterRig: React.FC<CharacterRigProps> = ({
 
   // Apply materials & lower-body mesh visibility (skin, eyes, brows, mouth, trousers, shorts, boots/shoes)
   useEffect(() => {
-    if (!loadedScene || isExternalActive) return;
+    if (!loadedScene) return;
+    if (isExternalActive) {
+      if (externalCtxRef.current) {
+        applyExternalVrmMaterials(
+          externalCtxRef.current,
+          config,
+          externalColorOverrides,
+          useExternalOriginalOutfit,
+        );
+      }
+      return;
+    }
 
     const showTrousers =
       config.pantsStyle === 'slim' ||
@@ -494,6 +526,8 @@ export const CharacterRig: React.FC<CharacterRigProps> = ({
     loadedScene,
     config.skinColor,
     config.hairColor,
+    config.hairSheen,
+    config.eyeColor,
     config.outfitColor,
     config.outfitAccentColor,
     config.pantsColor,
@@ -502,6 +536,8 @@ export const CharacterRig: React.FC<CharacterRigProps> = ({
     config.shoesStyle,
     eyeTexture,
     isExternalActive,
+    externalColorOverrides,
+    useExternalOriginalOutfit,
   ]);
 
   // Apply ZERO-SHEAR proportion morphs (pure unit bone scale except uniform headSize + root height!)
@@ -516,23 +552,8 @@ export const CharacterRig: React.FC<CharacterRigProps> = ({
     loadedScene.position.y = meta.groundOffsetY * config.height;
 
     if (meta.isExternalModel) {
-      if (bones.head) {
-        bones.head.scale.setScalar(config.headSize);
-      }
-      const vrm = vrmRef.current;
-      if (vrm?.expressionManager) {
-        const happyVal = config.eyeExpression === 'happy' ? config.eyeExpressionIntensity : 0;
-        const angryVal = config.eyeExpression === 'angry' ? config.eyeExpressionIntensity : 0;
-        const sadVal = config.eyeExpression === 'sad' ? config.eyeExpressionIntensity : 0;
-        const winkVal = config.eyeExpression === 'wink' ? config.eyeExpressionIntensity : 0;
-        vrm.expressionManager.setValue('happy', happyVal);
-        vrm.expressionManager.setValue('angry', angryVal);
-        vrm.expressionManager.setValue('sad', sadVal);
-        vrm.expressionManager.setValue('blinkRight', winkVal);
-        vrm.expressionManager.setValue(
-          'aa',
-          config.mouthExpression === 'open' ? config.mouthExpressionIntensity : 0,
-        );
+      if (externalCtxRef.current) {
+        applyExternalVrmProportions(externalCtxRef.current, vrmRef.current, config);
       }
       return;
     }
@@ -695,12 +716,56 @@ export const CharacterRig: React.FC<CharacterRigProps> = ({
     );
   }, [loadedScene, config]);
 
-  // Attach dense fitted Hair + Bangs to Head bone (only on built-in / KARINS models)
+  // Attach dense fitted Hair + Bangs to Head bone (supports both built-in KARINS and downloaded external VRMs)
   useEffect(() => {
     if (!loadedScene) return;
-    const head = bonesRef.current.head || loadedScene;
-    clearGroupChildren(head, 'CustomHairGroup');
-    if (isExternalActive) return;
+    const normHead = bonesRef.current.head || loadedScene;
+    const extRawHead = externalCtxRef.current?.rawBones.head?.node;
+    clearGroupChildren(normHead, 'CustomHairGroup');
+    clearGroupChildren(extRawHead, 'CustomHairGroup');
+
+    if (isExternalActive && externalCtxRef.current) {
+      const ctx = externalCtxRef.current;
+      applyExternalVrmHairVisibility(
+        ctx,
+        useExternalOriginalHair,
+        config.hairVolume,
+        config.hairLength,
+      );
+      if (useExternalOriginalHair) return;
+
+      const hairGroup = buildHairGroup({
+        styleId: config.hairStyle,
+        bangsStyle: config.bangsStyle,
+        hairColor: config.hairColor,
+        hairLength: config.hairLength,
+        bangsLength: config.bangsLength,
+        hairVolume: config.hairVolume,
+        hairSheen: config.hairSheen,
+        hairMessiness: config.hairMessiness,
+        showAhoge: config.showAhoge,
+        showFlyaways: config.showFlyaways,
+      });
+
+      const hf = ctx.headAnchor.headScaleFactor;
+      const rawHeadSnap = ctx.rawBones.head;
+      if (rawHeadSnap) {
+        const mount = createBindAlignedBoneMount(
+          rawHeadSnap,
+          ctx.headAnchor.skullCenterWorld.clone().sub(rawHeadSnap.worldBindPos),
+        );
+        mount.name = 'CustomHairGroup';
+        hairGroup.scale.setScalar(hf);
+        hairGroup.position.set(0, -0.115 * hf, 0);
+        mount.add(hairGroup);
+        rawHeadSnap.node.add(mount);
+      } else {
+        hairGroup.scale.setScalar(hf);
+        hairGroup.position.set(0, -0.115 * hf, 0);
+        normHead.add(hairGroup);
+      }
+      return;
+    }
 
     const hairGroup = buildHairGroup({
       styleId: config.hairStyle,
@@ -718,10 +783,11 @@ export const CharacterRig: React.FC<CharacterRigProps> = ({
     const sy = 1 + (config.headHeight - 1) * 0.308;
     hairGroup.scale.set(sx, sy, 1);
     hairGroup.position.set(0, 0.115 * (1 - sy), 0);
-    head.add(hairGroup);
+    normHead.add(hairGroup);
   }, [
     loadedScene,
     isExternalActive,
+    useExternalOriginalHair,
     config.hairStyle,
     config.bangsStyle,
     config.hairColor,
@@ -762,7 +828,187 @@ export const CharacterRig: React.FC<CharacterRigProps> = ({
     clearGroupChildren(lThigh, 'CustomOutfitLThigh');
     clearGroupChildren(rThigh, 'CustomOutfitRThigh');
 
-    if (isExternalActive) return;
+    const extRb = externalCtxRef.current?.rawBones;
+    if (extRb) {
+      for (const boneKey of Object.keys(extRb) as VRMHumanBoneName[]) {
+        const node = extRb[boneKey]?.node;
+        if (!node) continue;
+        for (const tag of [
+          'CustomOutfitSpine',
+          'CustomOutfitChest',
+          'CustomOutfitHips',
+          'CustomOutfitLArm',
+          'CustomOutfitRArm',
+          'CustomOutfitLForearm',
+          'CustomOutfitRForearm',
+          'CustomOutfitLThigh',
+          'CustomOutfitRThigh',
+          'CustomOutfitExtLeg',
+        ]) {
+          clearGroupChildren(node, tag);
+        }
+      }
+    }
+
+    if (isExternalActive) {
+      if (useExternalOriginalOutfit || !externalCtxRef.current) return;
+      const ctx = externalCtxRef.current;
+      const m = ctx.bodyMetrics;
+      const rb = ctx.rawBones;
+
+      const outfit = buildOutfitGroups({
+        outfitId: config.outfitId,
+        outfitColor: config.outfitColor,
+        accentColor: config.outfitAccentColor,
+        pantsColor: config.pantsColor,
+        pantsStyle: config.pantsStyle,
+        sleeveStyle: config.sleeveStyle,
+        showHarness: config.showHarness,
+        gender: config.gender,
+        fit: {
+          weight: config.weight,
+          muscle: preset.muscle,
+          shoulderWidth: 1,
+          chestScale: config.chestScale,
+          waistWidth: config.waistWidth,
+          hipsWidth: config.hipsWidth,
+          limbThickness: config.limbThickness,
+        },
+      });
+
+      const lower = buildExternalLowerGarments({
+        pantsStyle: config.pantsStyle,
+        pantsColor: config.pantsColor,
+        shoesStyle: config.shoesStyle,
+        shoesColor: config.shoesColor,
+        accentColor: config.outfitAccentColor,
+        bodyMetrics: m,
+      });
+
+      if (rb.spine) {
+        const mount = createBindAlignedBoneMount(rb.spine);
+        mount.name = 'CustomOutfitSpine';
+        mount.scale.set(m.hipScale, m.torsoScale, m.hipScale);
+        mount.add(outfit.spine);
+        rb.spine.node.add(mount);
+      }
+
+      const chestSnap = rb.chest || rb.spine;
+      if (chestSnap) {
+        const neckY = rb.neck?.worldBindPos.y ?? chestSnap.worldBindPos.y + 0.2;
+        const yOff = neckY - chestSnap.worldBindPos.y - 0.165 * m.torsoScale;
+        const mount = createBindAlignedBoneMount(chestSnap, new THREE.Vector3(0, yOff, 0));
+        mount.name = 'CustomOutfitChest';
+        mount.scale.set(m.shoulderScale, m.torsoScale, m.shoulderScale);
+        mount.add(outfit.chest);
+        chestSnap.node.add(mount);
+      }
+
+      if (rb.hips) {
+        const mount = createBindAlignedBoneMount(rb.hips);
+        mount.name = 'CustomOutfitHips';
+        mount.scale.set(m.hipScale, m.torsoScale, m.hipScale);
+        mount.add(outfit.hips);
+        rb.hips.node.add(mount);
+      }
+
+      const attachAlignedSleeve = (
+        startSnap: typeof rb.leftUpperArm,
+        endSnap: typeof rb.leftLowerArm,
+        fallbackDirX: number,
+        tag: string,
+        sleeveGroup: THREE.Group,
+        refLen: number,
+      ) => {
+        if (!startSnap) return;
+        const mount = createBindAlignedBoneMount(startSnap);
+        mount.name = tag;
+        const dirWorld = endSnap
+          ? endSnap.worldBindPos.clone().sub(startSnap.worldBindPos)
+          : new THREE.Vector3(fallbackDirX, 0, 0);
+        const segLen = Math.max(0.14, dirWorld.length());
+        dirWorld.normalize();
+        const pivot = new THREE.Group();
+        pivot.quaternion.setFromUnitVectors(new THREE.Vector3(0, -1, 0), dirWorld);
+        pivot.scale.set(1, segLen / refLen, 1);
+        pivot.add(sleeveGroup);
+        mount.add(pivot);
+        startSnap.node.add(mount);
+      };
+
+      attachAlignedSleeve(
+        rb.leftUpperArm,
+        rb.leftLowerArm,
+        1,
+        'CustomOutfitLArm',
+        outfit.leftArm,
+        0.255,
+      );
+      attachAlignedSleeve(
+        rb.leftLowerArm,
+        rb.leftHand,
+        1,
+        'CustomOutfitLForearm',
+        outfit.leftForearm,
+        0.225,
+      );
+      attachAlignedSleeve(
+        rb.rightUpperArm,
+        rb.rightLowerArm,
+        -1,
+        'CustomOutfitRArm',
+        outfit.rightArm,
+        0.255,
+      );
+      attachAlignedSleeve(
+        rb.rightLowerArm,
+        rb.rightHand,
+        -1,
+        'CustomOutfitRForearm',
+        outfit.rightForearm,
+        0.225,
+      );
+
+      if (rb.leftUpperLeg) {
+        const mount = createBindAlignedBoneMount(rb.leftUpperLeg);
+        mount.name = 'CustomOutfitLThigh';
+        mount.add(outfit.leftThigh);
+        mount.add(lower.leftThighPants);
+        rb.leftUpperLeg.node.add(mount);
+      }
+      if (rb.rightUpperLeg) {
+        const mount = createBindAlignedBoneMount(rb.rightUpperLeg);
+        mount.name = 'CustomOutfitRThigh';
+        mount.add(outfit.rightThigh);
+        mount.add(lower.rightThighPants);
+        rb.rightUpperLeg.node.add(mount);
+      }
+      if (rb.leftLowerLeg) {
+        const mount = createBindAlignedBoneMount(rb.leftLowerLeg);
+        mount.name = 'CustomOutfitExtLeg';
+        mount.add(lower.leftShinPants);
+        rb.leftLowerLeg.node.add(mount);
+      }
+      if (rb.rightLowerLeg) {
+        const mount = createBindAlignedBoneMount(rb.rightLowerLeg);
+        mount.name = 'CustomOutfitExtLeg';
+        mount.add(lower.rightShinPants);
+        rb.rightLowerLeg.node.add(mount);
+      }
+      if (rb.leftFoot) {
+        const mount = createBindAlignedBoneMount(rb.leftFoot);
+        mount.name = 'CustomOutfitExtLeg';
+        mount.add(lower.leftFootBoot);
+        rb.leftFoot.node.add(mount);
+      }
+      if (rb.rightFoot) {
+        const mount = createBindAlignedBoneMount(rb.rightFoot);
+        mount.name = 'CustomOutfitExtLeg';
+        mount.add(lower.rightFootBoot);
+        rb.rightFoot.node.add(mount);
+      }
+      return;
+    }
 
     const outfit = buildOutfitGroups({
       outfitId: config.outfitId,
@@ -795,11 +1041,14 @@ export const CharacterRig: React.FC<CharacterRigProps> = ({
   }, [
     loadedScene,
     isExternalActive,
+    useExternalOriginalOutfit,
     config.outfitId,
     config.outfitColor,
     config.outfitAccentColor,
     config.pantsColor,
     config.pantsStyle,
+    config.shoesStyle,
+    config.shoesColor,
     config.sleeveStyle,
     config.showHarness,
     config.gender,
@@ -812,22 +1061,63 @@ export const CharacterRig: React.FC<CharacterRigProps> = ({
     config.limbThickness,
   ]);
 
-  // Attach Accessories (glasses, hat, headphones, scarf) synced with head/neck proportions
+  // Attach Accessories (glasses, hat, headphones, scarf) on both built-in & external VRMs
   useEffect(() => {
     if (!loadedScene) return;
     const bones = bonesRef.current;
-    const head = bones.head || loadedScene;
-    const chest = bones.chest || bones.spine || loadedScene;
+    const normHead = bones.head || loadedScene;
+    const normChest = bones.chest || bones.spine || loadedScene;
+    const extRawHead = externalCtxRef.current?.rawBones.head?.node;
+    const extRawNeck =
+      externalCtxRef.current?.rawBones.neck?.node ||
+      externalCtxRef.current?.rawBones.chest?.node;
 
-    clearGroupChildren(head, 'CustomHeadAccessories');
-    clearGroupChildren(chest, 'CustomNeckAccessories');
-
-    if (isExternalActive) return;
+    clearGroupChildren(normHead, 'CustomHeadAccessories');
+    clearGroupChildren(normChest, 'CustomNeckAccessories');
+    clearGroupChildren(extRawHead, 'CustomHeadAccessories');
+    clearGroupChildren(extRawNeck, 'CustomNeckAccessories');
 
     const { headAccessories, neckAccessories } = buildAccessoryGroups(
       config.accessories,
       config.outfitAccentColor,
     );
+
+    if (isExternalActive && externalCtxRef.current) {
+      const ctx = externalCtxRef.current;
+      const hf = ctx.headAnchor.headScaleFactor;
+      const rawHeadSnap = ctx.rawBones.head;
+
+      if (rawHeadSnap) {
+        const headMount = createBindAlignedBoneMount(
+          rawHeadSnap,
+          ctx.headAnchor.skullCenterWorld.clone().sub(rawHeadSnap.worldBindPos),
+        );
+        headMount.name = 'CustomHeadAccessories';
+        headAccessories.scale.setScalar(hf);
+        headAccessories.position.set(0, -0.115 * hf, 0);
+        headMount.add(headAccessories);
+        rawHeadSnap.node.add(headMount);
+      } else {
+        headAccessories.scale.setScalar(hf);
+        headAccessories.position.set(0, -0.115 * hf, 0);
+        normHead.add(headAccessories);
+      }
+
+      const rawNeckSnap = ctx.rawBones.neck || ctx.rawBones.chest;
+      if (rawNeckSnap) {
+        const yOff = ctx.rawBones.neck ? -0.165 * ctx.bodyMetrics.shoulderScale : 0.02;
+        const neckMount = createBindAlignedBoneMount(
+          rawNeckSnap,
+          new THREE.Vector3(0, yOff, 0),
+        );
+        neckMount.name = 'CustomNeckAccessories';
+        neckAccessories.scale.setScalar(ctx.bodyMetrics.shoulderScale);
+        neckMount.add(neckAccessories);
+        rawNeckSnap.node.add(neckMount);
+      }
+      return;
+    }
+
     const sx = 1 + (config.headWidth - 1) * 0.308;
     const sy = 1 + (config.headHeight - 1) * 0.308;
     headAccessories.scale.set(sx, sy, 1);
@@ -836,8 +1126,8 @@ export const CharacterRig: React.FC<CharacterRigProps> = ({
     const nThick = 1 + (config.neckThickness - 1) * 0.25;
     neckAccessories.scale.set(nThick, 1, nThick);
 
-    head.add(headAccessories);
-    chest.add(neckAccessories);
+    normHead.add(headAccessories);
+    normChest.add(neckAccessories);
   }, [
     loadedScene,
     isExternalActive,
@@ -861,9 +1151,9 @@ export const CharacterRig: React.FC<CharacterRigProps> = ({
       vrmRef.current.update(dt);
     }
 
-    const j = config.joints;
+    const j = activePage === 'play' ? DEFAULT_JOINTS : config.joints;
     const sway = Math.sin(t * 1.4) * 0.012;
-    const waveOsc = config.pose === 'wave' ? Math.sin(t * 5.0) * 0.16 : 0;
+    const waveOsc = activePage !== 'play' && config.pose === 'wave' ? Math.sin(t * 5.0) * 0.16 : 0;
 
     let motionHipsY = 0;
     let motionSpinePitch = 0;
@@ -877,70 +1167,183 @@ export const CharacterRig: React.FC<CharacterRigProps> = ({
     let motionLLowerArmX = 0;
     let motionRLowerArmX = 0;
 
-    if (isTestingMotion) {
-      if (testMotion === 'walk') {
-        const wt = t * 4.6;
-        motionHipsY = Math.sin(wt * 2) * 0.018;
-        motionSpineYaw = Math.sin(wt) * 0.06;
-        motionLUpperLegX = Math.sin(wt) * 0.48;
-        motionRUpperLegX = -Math.sin(wt) * 0.48;
-        motionLLowerLegX = Math.max(0, -Math.sin(wt) * 0.65);
-        motionRLowerLegX = Math.max(0, Math.sin(wt) * 0.65);
-        motionLUpperArmX = -Math.sin(wt) * 0.45;
-        motionRUpperArmX = Math.sin(wt) * 0.45;
-        motionLLowerArmX = -0.3;
-        motionRLowerArmX = -0.3;
-      } else if (testMotion === 'run') {
-        const rt = t * 7.8;
-        motionHipsY = Math.abs(Math.sin(rt)) * 0.042;
-        motionSpinePitch = 0.22;
-        motionSpineYaw = Math.sin(rt) * 0.09;
-        motionLUpperLegX = Math.sin(rt) * 0.95;
-        motionRUpperLegX = -Math.sin(rt) * 0.95;
+    if (activePage === 'play') {
+      const sx = playInput.moveStick.x;
+      const sy = playInput.moveStick.y;
+      const stickMag = Math.min(1, Math.hypot(sx, sy));
+      const isMoving = stickMag > 0.08;
+      const isSprinting = playInput.sprintEnabled || playInput.shiftSprintHeld;
+      const maxSpeed = isSprinting ? 5.6 : 2.55;
+      const targetSpeed = isMoving ? maxSpeed * stickMag : 0;
+      playInput.currentSpeed = THREE.MathUtils.damp(playInput.currentSpeed, targetSpeed, 12, dt);
+      playInput.isSprintingNow = isMoving && isSprinting;
+
+      if (isMoving) {
+        const camYaw = playInput.cameraYaw;
+        const fx = -Math.sin(camYaw);
+        const fz = -Math.cos(camYaw);
+        const rx = Math.cos(camYaw);
+        const rz = -Math.sin(camYaw);
+        const worldX = rx * sx + fx * sy;
+        const worldZ = rz * sx + fz * sy;
+        const len = Math.hypot(worldX, worldZ) || 1;
+        const dirX = worldX / len;
+        const dirZ = worldZ / len;
+
+        playInput.characterPos.x = THREE.MathUtils.clamp(
+          playInput.characterPos.x + dirX * playInput.currentSpeed * dt,
+          -21.5,
+          21.5,
+        );
+        playInput.characterPos.z = THREE.MathUtils.clamp(
+          playInput.characterPos.z + dirZ * playInput.currentSpeed * dt,
+          -21.5,
+          21.5,
+        );
+
+        const targetYaw = Math.atan2(dirX, dirZ);
+        let diff = targetYaw - playInput.characterYaw;
+        while (diff > Math.PI) diff -= Math.PI * 2;
+        while (diff < -Math.PI) diff += Math.PI * 2;
+        playInput.characterYaw += diff * Math.min(1, 13 * dt);
+      }
+
+      if (playInput.jumpQueued && playInput.isGrounded) {
+        playInput.velocityY = 6.4;
+        playInput.isGrounded = false;
+      }
+      playInput.jumpQueued = false;
+
+      if (!playInput.isGrounded || playInput.characterPos.y > 0) {
+        playInput.velocityY -= 16.5 * dt;
+        playInput.characterPos.y += playInput.velocityY * dt;
+        if (playInput.characterPos.y <= 0) {
+          playInput.characterPos.y = 0;
+          playInput.velocityY = 0;
+          playInput.isGrounded = true;
+        }
+      }
+
+      if (exportRootRef.current) {
+        exportRootRef.current.position.set(
+          playInput.characterPos.x,
+          playInput.characterPos.y,
+          playInput.characterPos.z,
+        );
+      }
+      loadedScene.rotation.y = playInput.characterYaw;
+
+      if (!playInput.isGrounded) {
+        // Airborne jump pose
+        motionHipsY = 0.03;
+        motionSpinePitch = 0.08;
+        motionLUpperLegX = 0.42;
+        motionRUpperLegX = -0.22;
+        motionLLowerLegX = 0.92;
+        motionRLowerLegX = 0.55;
+        motionLUpperArmX = -0.85;
+        motionRUpperArmX = -0.75;
+        motionLLowerArmX = -0.45;
+        motionRLowerArmX = -0.45;
+      } else if (playInput.currentSpeed > 3.4) {
+        // Real-time sprint animation
+        const rt = t * 9.2;
+        motionHipsY = Math.abs(Math.sin(rt)) * 0.044;
+        motionSpinePitch = 0.24;
+        motionSpineYaw = Math.sin(rt) * 0.1;
+        motionLUpperLegX = Math.sin(rt) * 0.96;
+        motionRUpperLegX = -Math.sin(rt) * 0.96;
         motionLLowerLegX = Math.max(0, -Math.sin(rt) * 1.35);
         motionRLowerLegX = Math.max(0, Math.sin(rt) * 1.35);
-        motionLUpperArmX = -Math.sin(rt) * 0.85;
-        motionRUpperArmX = Math.sin(rt) * 0.85;
+        motionLUpperArmX = -Math.sin(rt) * 0.9;
+        motionRUpperArmX = Math.sin(rt) * 0.9;
         motionLLowerArmX = -1.15;
         motionRLowerArmX = -1.15;
-      } else if (testMotion === 'jump') {
-        const jt = (t * 2.2) % (Math.PI * 2);
-        const inAir = Math.sin(jt);
-        if (inAir > 0) {
-          motionHipsY = inAir * 0.28;
-          motionLUpperLegX = 0.45;
-          motionRUpperLegX = 0.45;
-          motionLLowerLegX = 0.95;
-          motionRLowerLegX = 0.95;
-          motionLUpperArmX = -1.1;
-          motionRUpperArmX = -1.1;
-        } else {
-          motionHipsY = inAir * 0.08;
-          motionLLowerLegX = -inAir * 0.45;
-          motionRLowerLegX = -inAir * 0.45;
-        }
-      } else if (testMotion === 'spin') {
-        loadedScene.rotation.y = (t * 2.5) % (Math.PI * 2);
-        motionLUpperArmX = -0.35;
-        motionRUpperArmX = -0.35;
-        motionHipsY = Math.sin(t * 5) * 0.01;
-      } else if (testMotion === 'wave') {
-        motionRUpperArmX = -1.6;
-        motionLUpperArmX = 0.1;
-        motionSpineYaw = Math.sin(t * 1.5) * 0.05;
-      } else if (testMotion === 'dance') {
-        const dt2 = t * 4.2;
-        motionHipsY = Math.abs(Math.sin(dt2 * 2)) * 0.025;
-        motionSpineYaw = Math.sin(dt2) * 0.18;
-        motionLUpperArmX = Math.sin(dt2) * 0.65;
-        motionRUpperArmX = -Math.cos(dt2) * 0.65;
-        motionLLowerArmX = -0.7;
-        motionRLowerArmX = -0.7;
-        motionLUpperLegX = Math.sin(dt2) * 0.3;
-        motionRUpperLegX = -Math.sin(dt2) * 0.3;
+      } else if (playInput.currentSpeed > 0.25) {
+        // Real-time walk animation
+        const wt = t * 5.2;
+        motionHipsY = Math.sin(wt * 2) * 0.018;
+        motionSpinePitch = 0.06;
+        motionSpineYaw = Math.sin(wt) * 0.06;
+        motionLUpperLegX = Math.sin(wt) * 0.52;
+        motionRUpperLegX = -Math.sin(wt) * 0.52;
+        motionLLowerLegX = Math.max(0, -Math.sin(wt) * 0.68);
+        motionRLowerLegX = Math.max(0, Math.sin(wt) * 0.68);
+        motionLUpperArmX = -Math.sin(wt) * 0.48;
+        motionRUpperArmX = Math.sin(wt) * 0.48;
+        motionLLowerArmX = -0.32;
+        motionRLowerArmX = -0.32;
       }
-    } else if (testMotion !== 'spin') {
-      loadedScene.rotation.y = 0;
+    } else {
+      if (exportRootRef.current) {
+        exportRootRef.current.position.set(0, 0, 0);
+      }
+
+      if (isTestingMotion) {
+        if (testMotion === 'walk') {
+          const wt = t * 4.6;
+          motionHipsY = Math.sin(wt * 2) * 0.018;
+          motionSpineYaw = Math.sin(wt) * 0.06;
+          motionLUpperLegX = Math.sin(wt) * 0.48;
+          motionRUpperLegX = -Math.sin(wt) * 0.48;
+          motionLLowerLegX = Math.max(0, -Math.sin(wt) * 0.65);
+          motionRLowerLegX = Math.max(0, Math.sin(wt) * 0.65);
+          motionLUpperArmX = -Math.sin(wt) * 0.45;
+          motionRUpperArmX = Math.sin(wt) * 0.45;
+          motionLLowerArmX = -0.3;
+          motionRLowerArmX = -0.3;
+        } else if (testMotion === 'run') {
+          const rt = t * 7.8;
+          motionHipsY = Math.abs(Math.sin(rt)) * 0.042;
+          motionSpinePitch = 0.22;
+          motionSpineYaw = Math.sin(rt) * 0.09;
+          motionLUpperLegX = Math.sin(rt) * 0.95;
+          motionRUpperLegX = -Math.sin(rt) * 0.95;
+          motionLLowerLegX = Math.max(0, -Math.sin(rt) * 1.35);
+          motionRLowerLegX = Math.max(0, Math.sin(rt) * 1.35);
+          motionLUpperArmX = -Math.sin(rt) * 0.85;
+          motionRUpperArmX = Math.sin(rt) * 0.85;
+          motionLLowerArmX = -1.15;
+          motionRLowerArmX = -1.15;
+        } else if (testMotion === 'jump') {
+          const jt = (t * 2.2) % (Math.PI * 2);
+          const inAir = Math.sin(jt);
+          if (inAir > 0) {
+            motionHipsY = inAir * 0.28;
+            motionLUpperLegX = 0.45;
+            motionRUpperLegX = 0.45;
+            motionLLowerLegX = 0.95;
+            motionRLowerLegX = 0.95;
+            motionLUpperArmX = -1.1;
+            motionRUpperArmX = -1.1;
+          } else {
+            motionHipsY = inAir * 0.08;
+            motionLLowerLegX = -inAir * 0.45;
+            motionRLowerLegX = -inAir * 0.45;
+          }
+        } else if (testMotion === 'spin') {
+          loadedScene.rotation.y = (t * 2.5) % (Math.PI * 2);
+          motionLUpperArmX = -0.35;
+          motionRUpperArmX = -0.35;
+          motionHipsY = Math.sin(t * 5) * 0.01;
+        } else if (testMotion === 'wave') {
+          motionRUpperArmX = -1.6;
+          motionLUpperArmX = 0.1;
+          motionSpineYaw = Math.sin(t * 1.5) * 0.05;
+        } else if (testMotion === 'dance') {
+          const dt2 = t * 4.2;
+          motionHipsY = Math.abs(Math.sin(dt2 * 2)) * 0.025;
+          motionSpineYaw = Math.sin(dt2) * 0.18;
+          motionLUpperArmX = Math.sin(dt2) * 0.65;
+          motionRUpperArmX = -Math.cos(dt2) * 0.65;
+          motionLLowerArmX = -0.7;
+          motionRLowerArmX = -0.7;
+          motionLUpperLegX = Math.sin(dt2) * 0.3;
+          motionRUpperLegX = -Math.sin(dt2) * 0.3;
+        }
+      } else if (testMotion !== 'spin') {
+        loadedScene.rotation.y = 0;
+      }
     }
 
     if (bones.chest && !meta.isExternalModel) {

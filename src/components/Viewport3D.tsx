@@ -15,6 +15,7 @@ import { useCharacterStore } from '../store/characterStore';
 import { createPedestalTexture } from '../three/proceduralTextures';
 import { exportCharacterModel } from '../three/modelExporter';
 import { CharacterRig } from './CharacterRig';
+import { playInput } from '../utils/playInput';
 
 export interface Viewport3DHandle {
   captureThumbnail: () => string;
@@ -179,6 +180,150 @@ const SceneBridge: React.FC<{
   return null;
 };
 
+const PlayCameraController: React.FC = () => {
+  const height = useCharacterStore((s) => s.config.height);
+  const { camera, gl } = useThree();
+  const targetLookRef = useRef(new THREE.Vector3(0, 1.0, 0));
+  const desiredPosRef = useRef(new THREE.Vector3(0, 1.9, 3.8));
+  const dragRef = useRef<{ active: boolean; lastX: number; lastY: number }>({
+    active: false,
+    lastX: 0,
+    lastY: 0,
+  });
+
+  useEffect(() => {
+    const dom = gl.domElement;
+    const onPointerDown = (e: PointerEvent) => {
+      if (e.target !== dom) return;
+      dragRef.current = { active: true, lastX: e.clientX, lastY: e.clientY };
+    };
+    const onPointerMove = (e: PointerEvent) => {
+      if (!dragRef.current.active) return;
+      const dx = e.clientX - dragRef.current.lastX;
+      const dy = e.clientY - dragRef.current.lastY;
+      dragRef.current.lastX = e.clientX;
+      dragRef.current.lastY = e.clientY;
+      playInput.cameraYaw -= dx * 0.006;
+      playInput.cameraPitch = THREE.MathUtils.clamp(
+        playInput.cameraPitch + dy * 0.0045,
+        0.06,
+        1.05,
+      );
+    };
+    const onPointerUp = () => {
+      dragRef.current.active = false;
+    };
+    dom.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerUp);
+    return () => {
+      dom.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', onPointerUp);
+      if (camera instanceof THREE.PerspectiveCamera && camera.fov !== 36) {
+        camera.fov = 36;
+        camera.updateProjectionMatrix();
+      }
+    };
+  }, [gl, camera]);
+
+  useFrame((_, delta) => {
+    const dt = Math.min(delta, 0.05);
+    // Apply Right Joystick camera orbit velocity
+    if (Math.abs(playInput.cameraStick.x) > 0.04) {
+      playInput.cameraYaw -= playInput.cameraStick.x * 2.35 * dt;
+    }
+    if (Math.abs(playInput.cameraStick.y) > 0.04) {
+      playInput.cameraPitch = THREE.MathUtils.clamp(
+        playInput.cameraPitch + playInput.cameraStick.y * 1.45 * dt,
+        0.06,
+        1.05,
+      );
+    }
+
+    const pos = playInput.characterPos;
+    const hScale = Math.max(0.85, height);
+    const lookY = pos.y + 1.05 * hScale;
+    const dist = (playInput.isSprintingNow ? 4.35 : 3.85) * Math.max(0.92, hScale * 0.96);
+
+    const horizDist = Math.cos(playInput.cameraPitch) * dist;
+    const camY = lookY + Math.sin(playInput.cameraPitch) * dist;
+    const camX = pos.x + Math.sin(playInput.cameraYaw) * horizDist;
+    const camZ = pos.z + Math.cos(playInput.cameraYaw) * horizDist;
+
+    desiredPosRef.current.set(camX, camY, camZ);
+    targetLookRef.current.set(pos.x, lookY, pos.z);
+
+    camera.position.x = THREE.MathUtils.damp(camera.position.x, desiredPosRef.current.x, 10, dt);
+    camera.position.y = THREE.MathUtils.damp(camera.position.y, desiredPosRef.current.y, 10, dt);
+    camera.position.z = THREE.MathUtils.damp(camera.position.z, desiredPosRef.current.z, 10, dt);
+    camera.lookAt(targetLookRef.current);
+
+    if (camera instanceof THREE.PerspectiveCamera) {
+      const targetFov = playInput.isSprintingNow ? 42 : 37;
+      if (Math.abs(camera.fov - targetFov) > 0.05) {
+        camera.fov = THREE.MathUtils.damp(camera.fov, targetFov, 7, dt);
+        camera.updateProjectionMatrix();
+      }
+    }
+  });
+
+  return null;
+};
+
+const PlayArenaEnvironment: React.FC = () => {
+  const pillars = useMemo(() => {
+    const items: { x: number; z: number; key: number }[] = [];
+    for (let i = 0; i < 8; i++) {
+      const angle = (i / 8) * Math.PI * 2;
+      items.push({
+        key: i,
+        x: Math.cos(angle) * 16.5,
+        z: Math.sin(angle) * 16.5,
+      });
+    }
+    return items;
+  }, []);
+
+  return (
+    <group position={[0, 0, 0]}>
+      {/* Expansive dark obsidian arena surface */}
+      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.02, 0]} receiveShadow>
+        <planeGeometry args={[64, 64]} />
+        <meshStandardMaterial color="#0d0d16" roughness={0.78} metalness={0.22} />
+      </mesh>
+      {/* Crisp spatial reference grid so movement and jumping feel tangible */}
+      <gridHelper args={[56, 28, '#d4af37', '#26233d']} position={[0, -0.008, 0]} />
+      {/* Center ring marker */}
+      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.005, 0]}>
+        <ringGeometry args={[3.4, 3.5, 48]} />
+        <meshBasicMaterial color="#d4af37" transparent opacity={0.35} />
+      </mesh>
+      {/* Perimeter boundary pillars */}
+      {pillars.map((p) => (
+        <group key={p.key} position={[p.x, 0, p.z]}>
+          <mesh position={[0, 1.35, 0]} castShadow receiveShadow>
+            <cylinderGeometry args={[0.22, 0.28, 2.7, 12]} />
+            <meshStandardMaterial color="#181826" roughness={0.5} metalness={0.45} />
+          </mesh>
+          <mesh position={[0, 2.78, 0]}>
+            <octahedronGeometry args={[0.24, 0]} />
+            <meshStandardMaterial
+              color="#d4af37"
+              emissive="#8b5cf6"
+              emissiveIntensity={0.6}
+              roughness={0.25}
+              metalness={0.7}
+            />
+          </mesh>
+        </group>
+      ))}
+    </group>
+  );
+};
+
 const StudioPedestal: React.FC = () => {
   const pedestalTexture = useMemo(() => createPedestalTexture(), []);
   useEffect(() => {
@@ -211,6 +356,7 @@ const StudioPedestal: React.FC = () => {
 };
 
 export const Viewport3D = forwardRef<Viewport3DHandle>((_, ref) => {
+  const activePage = useCharacterStore((s) => s.activePage);
   const isSoftwareGl = useMemo(() => isSoftwareWebGL(), []);
   const exportRootRef = useRef<THREE.Group | null>(null);
   const isExportingRef = useRef(false);
@@ -305,7 +451,7 @@ export const Viewport3D = forwardRef<Viewport3DHandle>((_, ref) => {
             });
           }}
         >
-        <fog attach="fog" args={['#09090e', 6, 16]} />
+        <fog attach="fog" args={['#09090e', activePage === 'play' ? 14 : 6, activePage === 'play' ? 42 : 16]} />
         <StudioEnvironment />
 
         {/* Three-Point Studio Lighting + Violet Rim Aura */}
@@ -330,12 +476,17 @@ export const Viewport3D = forwardRef<Viewport3DHandle>((_, ref) => {
         <directionalLight position={[0, 2.6, -2.5]} intensity={1.35} color="#a78bfa" />
 
         <StudioPedestal />
+        {activePage === 'play' && <PlayArenaEnvironment />}
         <CharacterRig
           exportRootRef={exportRootRef}
           isExportingRef={isExportingRef}
           onLoadingChange={setIsLoading}
         />
+        {activePage === 'play' ? (
+          <PlayCameraController />
+        ) : (
           <CameraRigController controlsRef={controlsRef} isSoftwareGl={isSoftwareGl} />
+        )}
           <SceneBridge bridgeRef={bridgeRef} />
         </Canvas>
       </CanvasErrorBoundary>

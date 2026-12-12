@@ -134,6 +134,9 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
   const customModelName = useCharacterStore((s) => s.customModelName);
   const customModelUrl = useCharacterStore((s) => s.customModelUrl);
   const activeOnlineModelId = useCharacterStore((s) => s.activeOnlineModelId);
+  const useExternalOriginalHair = useCharacterStore((s) => s.useExternalOriginalHair);
+  const useExternalOriginalOutfit = useCharacterStore((s) => s.useExternalOriginalOutfit);
+  const externalColorOverrides = useCharacterStore((s) => s.externalColorOverrides);
   const setActiveTab = useCharacterStore((s) => s.setActiveTab);
   const setConfig = useCharacterStore((s) => s.setConfig);
   const setJoint = useCharacterStore((s) => s.setJoint);
@@ -144,8 +147,14 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
   const applyBodyPreset = useCharacterStore((s) => s.applyBodyPreset);
   const setCustomModel = useCharacterStore((s) => s.setCustomModel);
   const setActiveOnlineModel = useCharacterStore((s) => s.setActiveOnlineModel);
+  const setUseExternalOriginalHair = useCharacterStore((s) => s.setUseExternalOriginalHair);
+  const setUseExternalOriginalOutfit = useCharacterStore((s) => s.setUseExternalOriginalOutfit);
+  const resetExternalColorOverride = useCharacterStore((s) => s.resetExternalColorOverride);
+  const resetExternalToDefault = useCharacterStore((s) => s.resetExternalToDefault);
   const loadImportedDna = useCharacterStore((s) => s.loadImportedDna);
   const setNotice = useCharacterStore((s) => s.setNotice);
+
+  const isExternalModelActive = Boolean(activeOnlineModelId || customModelName);
 
   const [bodySubTab, setBodySubTab] = useState<'shape' | 'pose' | 'model'>('shape');
   const [scaleGroup, setScaleGroup] = useState<'all' | 'head' | 'torso' | 'limbs'>('all');
@@ -652,10 +661,12 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                           key={g.id}
                           type="button"
                           onClick={() =>
-                            setConfig({
-                              gender: g.id,
-                              baseModelId: g.id === 'female' ? 'valkyrie' : 'shinobi',
-                            })
+                            isExternalModelActive
+                              ? setConfig({ gender: g.id })
+                              : setConfig({
+                                  gender: g.id,
+                                  baseModelId: g.id === 'female' ? 'valkyrie' : 'shinobi',
+                                })
                           }
                           className={`min-h-[44px] rounded-xl border text-xs font-semibold transition-colors cursor-pointer ${
                             config.gender === g.id
@@ -727,7 +738,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                   {(scaleGroup === 'all' || scaleGroup === 'head') && (
                     <section className="space-y-2.5 rounded-xl border border-white/10 bg-[#151520] p-3">
                       <h3 className="text-xs font-semibold text-[#f3d778] pb-1 border-b border-white/5">
-                        تكبير وتصغير العيون والوجه والأذن
+                        {isExternalModelActive ? 'مقاسات الرأس والفك والعيون' : 'تكبير وتصغير العيون والوجه والأذن'}
                       </h3>
                       <SliderField
                         label="حجم العينين معاً"
@@ -750,43 +761,47 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                         max={1.45}
                         onChange={(leftEyeSize) => setConfig({ leftEyeSize })}
                       />
-                      <SliderField
-                        label="تباعد العينين"
-                        value={config.eyeSpacing}
-                        min={-0.6}
-                        max={0.8}
-                        mode="signedPct"
-                        onChange={(eyeSpacing) => setConfig({ eyeSpacing })}
-                      />
-                      <SliderField
-                        label="ارتفاع العينين والحواجب"
-                        value={config.eyeHeight}
-                        min={-0.6}
-                        max={0.8}
-                        mode="signedPct"
-                        onChange={(eyeHeight) => setConfig({ eyeHeight })}
-                      />
-                      <SliderField
-                        label="حجم الأنف"
-                        value={config.noseSize}
-                        min={0.65}
-                        max={1.45}
-                        onChange={(noseSize) => setConfig({ noseSize })}
-                      />
-                      <SliderField
-                        label="عرض الفم والشفاه"
-                        value={config.mouthWidth}
-                        min={0.65}
-                        max={1.45}
-                        onChange={(mouthWidth) => setConfig({ mouthWidth })}
-                      />
-                      <SliderField
-                        label="حجم الأذنين"
-                        value={config.earSize}
-                        min={0.55}
-                        max={1.50}
-                        onChange={(earSize) => setConfig({ earSize })}
-                      />
+                      {!isExternalModelActive && (
+                        <>
+                          <SliderField
+                            label="تباعد العينين"
+                            value={config.eyeSpacing}
+                            min={-0.6}
+                            max={0.8}
+                            mode="signedPct"
+                            onChange={(eyeSpacing) => setConfig({ eyeSpacing })}
+                          />
+                          <SliderField
+                            label="ارتفاع العينين والحواجب"
+                            value={config.eyeHeight}
+                            min={-0.6}
+                            max={0.8}
+                            mode="signedPct"
+                            onChange={(eyeHeight) => setConfig({ eyeHeight })}
+                          />
+                          <SliderField
+                            label="حجم الأنف"
+                            value={config.noseSize}
+                            min={0.65}
+                            max={1.45}
+                            onChange={(noseSize) => setConfig({ noseSize })}
+                          />
+                          <SliderField
+                            label="عرض الفم والشفاه"
+                            value={config.mouthWidth}
+                            min={0.65}
+                            max={1.45}
+                            onChange={(mouthWidth) => setConfig({ mouthWidth })}
+                          />
+                          <SliderField
+                            label="حجم الأذنين"
+                            value={config.earSize}
+                            min={0.55}
+                            max={1.50}
+                            onChange={(earSize) => setConfig({ earSize })}
+                          />
+                        </>
+                      )}
                       <SliderField
                         label="حجم الرأس الكلي"
                         value={config.headSize}
@@ -916,59 +931,94 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                   {/* Skin & Eye Colors */}
                   <section className="space-y-3 rounded-xl border border-white/10 bg-[#151520] p-3">
                     <div className="space-y-2">
-                      <div className="flex items-center justify-between">
+                      <div className="flex items-center justify-between gap-2">
                         <h3 className="text-xs font-semibold text-[#f3d778]">لون البشرة</h3>
-                        <input
-                          type="color"
-                          aria-label="لون البشرة المخصص"
-                          value={config.skinColor}
-                          onChange={(e) => setConfig({ skinColor: e.target.value })}
-                          className="w-8 h-8 rounded-md bg-transparent border border-white/20 cursor-pointer"
-                        />
+                        <div className="flex items-center gap-1.5">
+                          {isExternalModelActive && externalColorOverrides.skin && (
+                            <button
+                              type="button"
+                              onClick={() => resetExternalColorOverride(['skin'])}
+                              className="inline-flex items-center gap-1 rounded-lg border border-white/15 bg-[#101018] px-2 py-1 text-[10px] font-semibold text-slate-300 hover:text-[#f3d778] cursor-pointer"
+                            >
+                              <RotateCcw className="w-3 h-3" />
+                              <span>الأصلي</span>
+                            </button>
+                          )}
+                          <input
+                            type="color"
+                            aria-label="لون البشرة المخصص"
+                            value={config.skinColor}
+                            onChange={(e) => setConfig({ skinColor: e.target.value })}
+                            className="w-8 h-8 rounded-md bg-transparent border border-white/20 cursor-pointer"
+                          />
+                        </div>
                       </div>
                       <div className="grid grid-cols-6 gap-2">
-                        {SKIN_COLORS.map((c) => (
-                          <button
-                            key={c.hex}
-                            type="button"
-                            title={c.name}
-                            onClick={() => setConfig({ skinColor: c.hex })}
-                            className={`h-11 rounded-lg border-2 flex items-center justify-center transition-transform cursor-pointer ${
-                              config.skinColor.toLowerCase() === c.hex.toLowerCase()
-                                ? 'border-[#d4af37] scale-105'
-                                : 'border-white/15'
-                            }`}
-                            style={{ backgroundColor: c.hex }}
-                          >
-                            {config.skinColor.toLowerCase() === c.hex.toLowerCase() && (
-                              <Check className="w-4 h-4 text-[#09090e]" />
-                            )}
-                          </button>
-                        ))}
+                        {SKIN_COLORS.map((c) => {
+                          const selected =
+                            (!isExternalModelActive || externalColorOverrides.skin) &&
+                            config.skinColor.toLowerCase() === c.hex.toLowerCase();
+                          return (
+                            <button
+                              key={c.hex}
+                              type="button"
+                              title={c.name}
+                              onClick={() => setConfig({ skinColor: c.hex })}
+                              className={`h-11 rounded-lg border-2 flex items-center justify-center transition-transform cursor-pointer ${
+                                selected ? 'border-[#d4af37] scale-105' : 'border-white/15'
+                              }`}
+                              style={{ backgroundColor: c.hex }}
+                            >
+                              {selected && <Check className="w-4 h-4 text-[#09090e]" />}
+                            </button>
+                          );
+                        })}
                       </div>
                     </div>
 
                     <div className="space-y-2 pt-2 border-t border-white/5">
-                      <h3 className="text-xs font-semibold text-[#f3d778]">لون العيون</h3>
+                      <div className="flex items-center justify-between gap-2">
+                        <h3 className="text-xs font-semibold text-[#f3d778]">لون العيون</h3>
+                        <div className="flex items-center gap-1.5">
+                          {isExternalModelActive && externalColorOverrides.eyes && (
+                            <button
+                              type="button"
+                              onClick={() => resetExternalColorOverride(['eyes'])}
+                              className="inline-flex items-center gap-1 rounded-lg border border-white/15 bg-[#101018] px-2 py-1 text-[10px] font-semibold text-slate-300 hover:text-[#f3d778] cursor-pointer"
+                            >
+                              <RotateCcw className="w-3 h-3" />
+                              <span>الأصلي</span>
+                            </button>
+                          )}
+                          <input
+                            type="color"
+                            aria-label="لون العيون المخصص"
+                            value={config.eyeColor}
+                            onChange={(e) => setConfig({ eyeColor: e.target.value })}
+                            className="w-8 h-8 rounded-md bg-transparent border border-white/20 cursor-pointer"
+                          />
+                        </div>
+                      </div>
                       <div className="grid grid-cols-6 gap-2">
-                        {EYE_COLORS.map((c) => (
-                          <button
-                            key={c.hex}
-                            type="button"
-                            title={c.name}
-                            onClick={() => setConfig({ eyeColor: c.hex })}
-                            className={`h-11 rounded-lg border-2 flex items-center justify-center transition-transform cursor-pointer ${
-                              config.eyeColor.toLowerCase() === c.hex.toLowerCase()
-                                ? 'border-[#d4af37] scale-105'
-                                : 'border-white/15'
-                            }`}
-                            style={{ backgroundColor: c.hex }}
-                          >
-                            {config.eyeColor.toLowerCase() === c.hex.toLowerCase() && (
-                              <Check className="w-4 h-4 text-white" />
-                            )}
-                          </button>
-                        ))}
+                        {EYE_COLORS.map((c) => {
+                          const selected =
+                            (!isExternalModelActive || externalColorOverrides.eyes) &&
+                            config.eyeColor.toLowerCase() === c.hex.toLowerCase();
+                          return (
+                            <button
+                              key={c.hex}
+                              type="button"
+                              title={c.name}
+                              onClick={() => setConfig({ eyeColor: c.hex })}
+                              className={`h-11 rounded-lg border-2 flex items-center justify-center transition-transform cursor-pointer ${
+                                selected ? 'border-[#d4af37] scale-105' : 'border-white/15'
+                              }`}
+                              style={{ backgroundColor: c.hex }}
+                            >
+                              {selected && <Check className="w-4 h-4 text-white" />}
+                            </button>
+                          );
+                        })}
                       </div>
                     </div>
                   </section>
@@ -1296,28 +1346,36 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                 <>
                   {/* Active External Model Banner with 1-tap return to built-in model */}
                   {(activeOnlineModelId || customModelName) && (
-                    <div className="rounded-xl border border-emerald-500/35 bg-emerald-500/10 p-3 space-y-2">
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="min-w-0">
-                          <div className="text-xs font-bold text-emerald-300 truncate">
-                            النموذج المُفعّل:{' '}
-                            {customModelName ||
-                              ONLINE_MODELS.find((m) => m.id === activeOnlineModelId)?.name ||
-                              cachedModels[activeOnlineModelId || '']?.name ||
-                              'نموذج محفوظ'}
-                          </div>
-                          <p className="text-[10px] text-slate-300 mt-0.5">
-                            يعمل أوفلاين من ذاكرة الجهاز · يدعم الحركات (جري، قفز)، المفاصل، الطول، والتعبيرات.
-                          </p>
+                    <div className="rounded-xl border border-emerald-500/35 bg-emerald-500/10 p-3 space-y-2.5">
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-emerald-300 truncate">
+                          النموذج المُفعّل:{' '}
+                          {customModelName ||
+                            ONLINE_MODELS.find((m) => m.id === activeOnlineModelId)?.name ||
+                            cachedModels[activeOnlineModelId || '']?.name ||
+                            'نموذج محفوظ'}
                         </div>
+                        <p className="text-[10px] text-slate-300 mt-0.5">
+                          تحكم كامل: الجسم، المفاصل، الشعر، العيون، الملابس، والألوان · يعمل أوفلاين.
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={resetExternalToDefault}
+                          className="flex-1 min-h-[34px] inline-flex items-center justify-center gap-1 rounded-lg border border-white/20 bg-[#151520] px-2.5 text-[11px] font-bold text-slate-100 hover:border-[#d4af37] hover:text-[#f3d778] cursor-pointer"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" />
+                          <span>إرجاع للافتراضي</span>
+                        </button>
                         <button
                           type="button"
                           onClick={() => {
                             setCustomModel(null, null);
                             setActiveOnlineModel(null);
-                            setNotice('تم التبديل إلى المجسم المدمج القابل للتعديل الكامل');
+                            setNotice('تم التبديل إلى المجسم المدمج');
                           }}
-                          className="shrink-0 min-h-[34px] rounded-lg bg-[#d4af37] px-2.5 text-[11px] font-bold text-[#09090e] cursor-pointer"
+                          className="shrink-0 min-h-[34px] rounded-lg bg-[#d4af37] px-3 text-[11px] font-bold text-[#09090e] cursor-pointer"
                         >
                           المجسم المدمج
                         </button>
@@ -1412,23 +1470,36 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                                 : 'border-white/10 bg-[#151520]'
                             }`}
                           >
-                            <div className="flex items-start justify-between gap-2">
-                              <div className="min-w-0">
-                                <div className="text-xs font-bold text-white flex items-center gap-1.5 flex-wrap">
-                                  <span>{model.name}</span>
-                                  <span className="px-1.5 py-0.5 rounded bg-white/10 text-[9px] font-mono text-slate-200">
-                                    {model.format} · {sizeDisplay}
-                                  </span>
+                            <div className="flex items-start gap-2.5">
+                              <div className="w-16 h-16 rounded-xl overflow-hidden border border-[#d4af37]/30 bg-[#0b0b13] shrink-0">
+                                <img
+                                  src={model.previewUrl}
+                                  alt={model.name}
+                                  referrerPolicy="no-referrer"
+                                  className="w-full h-full object-cover"
+                                />
+                              </div>
+
+                              <div className="min-w-0 flex-1">
+                                <div className="flex items-start justify-between gap-2">
+                                  <div className="text-xs font-bold text-white truncate">
+                                    {model.name}
+                                  </div>
+                                  {cached && (
+                                    <span className="shrink-0 text-[10px] font-bold text-emerald-300">
+                                      محفوظ
+                                    </span>
+                                  )}
                                 </div>
-                                <div className="text-[10px] text-slate-400 mt-0.5">
+                                <div className="text-[10px] text-slate-300 font-mono tabular-nums mt-0.5 flex items-center gap-1.5">
+                                  <span>{model.format}</span>
+                                  <span aria-hidden="true">·</span>
+                                  <span>{sizeDisplay}</span>
+                                </div>
+                                <div className="text-[10px] text-slate-400 mt-1 line-clamp-2">
                                   {model.subtitle}
                                 </div>
                               </div>
-                              {cached && (
-                                <span className="shrink-0 px-2 py-0.5 rounded-md bg-emerald-500/20 border border-emerald-500/35 text-[9px] font-bold text-emerald-300">
-                                  محفوظ
-                                </span>
-                              )}
                             </div>
 
                             {isDownloading && (
@@ -1590,62 +1661,89 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
 
           {activeTab === 'hair' && (
             <>
-              <section className="space-y-2">
-                <h3 className="text-xs font-semibold text-[#f3d778]">نمط الغرة (مقدمة الشعر)</h3>
-                <div className="grid grid-cols-3 gap-1.5">
-                  {BANGS_STYLES.map((b) => (
-                    <button
-                      key={b.id}
-                      type="button"
-                      onClick={() => setConfig({ bangsStyle: b.id })}
-                      className={`min-h-[42px] rounded-lg border px-2 text-[11px] font-medium transition-colors cursor-pointer ${
-                        config.bangsStyle === b.id
-                          ? 'border-[#d4af37] bg-[#d4af37] text-[#09090e] font-bold'
-                          : 'border-white/10 bg-[#151520] text-slate-300 hover:border-white/25'
-                      }`}
-                    >
-                      {b.label}
-                    </button>
-                  ))}
-                </div>
-              </section>
+              {isExternalModelActive && (
+                <section className="space-y-2">
+                  <button
+                    type="button"
+                    onClick={() => setUseExternalOriginalHair(true)}
+                    className={`w-full min-h-[44px] rounded-xl border px-3 py-2 text-right transition-colors cursor-pointer flex items-center justify-between ${
+                      useExternalOriginalHair
+                        ? 'border-[#d4af37] bg-[#d4af37]/20 text-white font-bold'
+                        : 'border-white/10 bg-[#151520] text-slate-300 hover:border-white/25'
+                    }`}
+                  >
+                    <div>
+                      <div className="text-xs font-bold">الشعر الأصلي للنموذج المُنزّل</div>
+                      <div className="text-[10px] text-slate-400">
+                        أو اختر أي تسريحة بالأسفل لاستبداله فوراً
+                      </div>
+                    </div>
+                    {useExternalOriginalHair && <Check className="w-4 h-4 text-[#f3d778]" />}
+                  </button>
+                </section>
+              )}
+
+              {(!isExternalModelActive || !useExternalOriginalHair) && (
+                <section className="space-y-2">
+                  <h3 className="text-xs font-semibold text-[#f3d778]">نمط الغرة (مقدمة الشعر)</h3>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {BANGS_STYLES.map((b) => (
+                      <button
+                        key={b.id}
+                        type="button"
+                        onClick={() => setConfig({ bangsStyle: b.id })}
+                        className={`min-h-[42px] rounded-lg border px-2 text-[11px] font-medium transition-colors cursor-pointer ${
+                          config.bangsStyle === b.id
+                            ? 'border-[#d4af37] bg-[#d4af37] text-[#09090e] font-bold'
+                            : 'border-white/10 bg-[#151520] text-slate-300 hover:border-white/25'
+                        }`}
+                      >
+                        {b.label}
+                      </button>
+                    ))}
+                  </div>
+                </section>
+              )}
 
               <section className="space-y-2">
                 <h3 className="text-xs font-semibold text-[#f3d778]">تسريحة الشعر</h3>
                 <div className="grid grid-cols-2 gap-2">
-                  {HAIR_STYLES.map((style) => (
-                    <button
-                      key={style.id}
-                      type="button"
-                      onClick={() => setConfig({ hairStyle: style.id })}
-                      className={`min-h-[48px] rounded-xl border px-3 py-2 text-right transition-colors cursor-pointer ${
-                        config.hairStyle === style.id
-                          ? 'border-[#d4af37] bg-[#d4af37]/15 text-white'
-                          : 'border-white/10 bg-[#151520] text-slate-300 hover:border-white/25'
-                      }`}
-                    >
-                      <div className="text-xs font-semibold">{style.name}</div>
-                      <div className="text-[10px] text-slate-400 mt-0.5">{style.tag}</div>
-                    </button>
-                  ))}
+                  {HAIR_STYLES.map((style) => {
+                    const selected =
+                      (!isExternalModelActive || !useExternalOriginalHair) &&
+                      config.hairStyle === style.id;
+                    return (
+                      <button
+                        key={style.id}
+                        type="button"
+                        onClick={() => {
+                          if (isExternalModelActive) {
+                            setUseExternalOriginalHair(false);
+                          }
+                          setConfig({ hairStyle: style.id });
+                        }}
+                        className={`min-h-[48px] rounded-xl border px-3 py-2 text-right transition-colors cursor-pointer ${
+                          selected
+                            ? 'border-[#d4af37] bg-[#d4af37]/15 text-white'
+                            : 'border-white/10 bg-[#151520] text-slate-300 hover:border-white/25'
+                        }`}
+                      >
+                        <div className="text-xs font-semibold">{style.name}</div>
+                        <div className="text-[10px] text-slate-400 mt-0.5">{style.tag}</div>
+                      </button>
+                    );
+                  })}
                 </div>
               </section>
 
               <section className="space-y-3 rounded-xl border border-white/10 bg-[#151520] p-3">
-                <h3 className="text-xs font-semibold text-[#f3d778]">تخصيص تسريحة الشعر الكورية</h3>
+                <h3 className="text-xs font-semibold text-[#f3d778]">تخصيص مقاسات ولمعة الشعر</h3>
                 <SliderField
                   label="طول الشعر الكلي"
                   value={config.hairLength}
                   min={0.6}
                   max={1.6}
                   onChange={(hairLength) => setConfig({ hairLength })}
-                />
-                <SliderField
-                  label="طول الغرة الكورية"
-                  value={config.bangsLength ?? 1.0}
-                  min={0.6}
-                  max={1.5}
-                  onChange={(bangsLength) => setConfig({ bangsLength })}
                 />
                 <SliderField
                   label="كثافة ونفخة الشعر (Puff & Volume)"
@@ -1655,82 +1753,108 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                   onChange={(hairVolume) => setConfig({ hairVolume })}
                 />
                 <SliderField
-                  label="لمعة الويبتون الكوري (Webtoon Sheen)"
+                  label="لمعة الشعر (Webtoon Sheen)"
                   value={config.hairSheen ?? 0.65}
                   min={0.0}
                   max={1.0}
                   onChange={(hairSheen) => setConfig({ hairSheen })}
                 />
-                <SliderField
-                  label="تموج وعفوية الخصل (Messiness)"
-                  value={config.hairMessiness ?? 0.25}
-                  min={0.0}
-                  max={0.8}
-                  onChange={(hairMessiness) => setConfig({ hairMessiness })}
-                />
+                {(!isExternalModelActive || !useExternalOriginalHair) && (
+                  <>
+                    <SliderField
+                      label="طول الغرة الكورية"
+                      value={config.bangsLength ?? 1.0}
+                      min={0.6}
+                      max={1.5}
+                      onChange={(bangsLength) => setConfig({ bangsLength })}
+                    />
+                    <SliderField
+                      label="تموج وعفوية الخصل (Messiness)"
+                      value={config.hairMessiness ?? 0.25}
+                      min={0.0}
+                      max={0.8}
+                      onChange={(hairMessiness) => setConfig({ hairMessiness })}
+                    />
 
-                <div className="pt-2 border-t border-white/5 grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setConfig({ showAhoge: !config.showAhoge })}
-                    className={`min-h-[38px] rounded-lg border text-xs font-semibold transition-colors cursor-pointer ${
-                      config.showAhoge
-                        ? 'border-[#d4af37] bg-[#d4af37]/20 text-[#f3d778]'
-                        : 'border-white/10 bg-[#11111a] text-slate-400'
-                    }`}
-                  >
-                    خصلة الأنمي العلوية: {config.showAhoge ? 'مفعلة' : 'معطلة'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setConfig({ showFlyaways: !config.showFlyaways })}
-                    className={`min-h-[38px] rounded-lg border text-xs font-semibold transition-colors cursor-pointer ${
-                      config.showFlyaways
-                        ? 'border-[#d4af37] bg-[#d4af37]/20 text-[#f3d778]'
-                        : 'border-white/10 bg-[#11111a] text-slate-400'
-                    }`}
-                  >
-                    خصلات ناعمة متطايرة: {config.showFlyaways ? 'مفعلة' : 'معطلة'}
-                  </button>
-                </div>
+                    <div className="pt-2 border-t border-white/5 grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setConfig({ showAhoge: !config.showAhoge })}
+                        className={`min-h-[38px] rounded-lg border text-xs font-semibold transition-colors cursor-pointer ${
+                          config.showAhoge
+                            ? 'border-[#d4af37] bg-[#d4af37]/20 text-[#f3d778]'
+                            : 'border-white/10 bg-[#11111a] text-slate-400'
+                        }`}
+                      >
+                        خصلة الأنمي العلوية: {config.showAhoge ? 'مفعلة' : 'معطلة'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfig({ showFlyaways: !config.showFlyaways })}
+                        className={`min-h-[38px] rounded-lg border text-xs font-semibold transition-colors cursor-pointer ${
+                          config.showFlyaways
+                            ? 'border-[#d4af37] bg-[#d4af37]/20 text-[#f3d778]'
+                            : 'border-white/10 bg-[#11111a] text-slate-400'
+                        }`}
+                      >
+                        خصلات ناعمة متطايرة: {config.showFlyaways ? 'مفعلة' : 'معطلة'}
+                      </button>
+                    </div>
+                  </>
+                )}
               </section>
 
               <section className="space-y-2">
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-2">
                   <h3 className="text-xs font-semibold text-[#f3d778]">لون الشعر</h3>
-                  <input
-                    type="color"
-                    aria-label="لون شعر مخصص"
-                    value={config.hairColor}
-                    onChange={(e) => setConfig({ hairColor: e.target.value })}
-                    className="w-8 h-8 rounded-md bg-transparent border border-white/20 cursor-pointer"
-                  />
+                  <div className="flex items-center gap-1.5">
+                    {isExternalModelActive && externalColorOverrides.hair && (
+                      <button
+                        type="button"
+                        onClick={() => resetExternalColorOverride(['hair'])}
+                        className="inline-flex items-center gap-1 rounded-lg border border-white/15 bg-[#151520] px-2 py-1 text-[10px] font-semibold text-slate-300 hover:text-[#f3d778] cursor-pointer"
+                      >
+                        <RotateCcw className="w-3 h-3" />
+                        <span>الأصلي</span>
+                      </button>
+                    )}
+                    <input
+                      type="color"
+                      aria-label="لون شعر مخصص"
+                      value={config.hairColor}
+                      onChange={(e) => setConfig({ hairColor: e.target.value })}
+                      className="w-8 h-8 rounded-md bg-transparent border border-white/20 cursor-pointer"
+                    />
+                  </div>
                 </div>
                 <div className="grid grid-cols-5 gap-2">
-                  {HAIR_COLORS.map((c) => (
-                    <button
-                      key={c.hex}
-                      type="button"
-                      title={c.name}
-                      onClick={() => setConfig({ hairColor: c.hex })}
-                      className={`h-11 rounded-xl border-2 flex items-center justify-center transition-transform cursor-pointer ${
-                        config.hairColor.toLowerCase() === c.hex.toLowerCase()
-                          ? 'border-[#d4af37] scale-105'
-                          : 'border-white/15'
-                      }`}
-                      style={{ backgroundColor: c.hex }}
-                    >
-                      {config.hairColor.toLowerCase() === c.hex.toLowerCase() && (
-                        <Check
-                          className={`w-4 h-4 ${
-                            c.hex === '#f1f5f9' || c.hex === '#e5b842'
-                              ? 'text-[#09090e]'
-                              : 'text-white'
-                          }`}
-                        />
-                      )}
-                    </button>
-                  ))}
+                  {HAIR_COLORS.map((c) => {
+                    const selected =
+                      (!isExternalModelActive || !useExternalOriginalHair || externalColorOverrides.hair) &&
+                      config.hairColor.toLowerCase() === c.hex.toLowerCase();
+                    return (
+                      <button
+                        key={c.hex}
+                        type="button"
+                        title={c.name}
+                        onClick={() => setConfig({ hairColor: c.hex })}
+                        className={`h-11 rounded-xl border-2 flex items-center justify-center transition-transform cursor-pointer ${
+                          selected ? 'border-[#d4af37] scale-105' : 'border-white/15'
+                        }`}
+                        style={{ backgroundColor: c.hex }}
+                      >
+                        {selected && (
+                          <Check
+                            className={`w-4 h-4 ${
+                              c.hex === '#f1f5f9' || c.hex === '#e5b842'
+                                ? 'text-[#09090e]'
+                                : 'text-white'
+                            }`}
+                          />
+                        )}
+                      </button>
+                    );
+                  })}
                 </div>
               </section>
             </>
@@ -1738,25 +1862,27 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
 
           {activeTab === 'face' && (
             <>
-              <section className="space-y-2">
-                <h3 className="text-xs font-semibold text-[#f3d778]">شكل الوجه</h3>
-                <div className="grid grid-cols-5 gap-1.5">
-                  {FACE_SHAPES.map((shape) => (
-                    <button
-                      key={shape.id}
-                      type="button"
-                      onClick={() => setConfig({ faceShape: shape.id })}
-                      className={`min-h-[44px] rounded-lg border px-1 text-[11px] sm:text-xs font-medium transition-colors cursor-pointer ${
-                        config.faceShape === shape.id
-                          ? 'border-[#d4af37] bg-[#d4af37] text-[#09090e] font-bold'
-                          : 'border-white/10 bg-[#151520] text-slate-300 hover:border-white/25'
-                      }`}
-                    >
-                      {shape.label}
-                    </button>
-                  ))}
-                </div>
-              </section>
+              {!isExternalModelActive && (
+                <section className="space-y-2">
+                  <h3 className="text-xs font-semibold text-[#f3d778]">شكل الوجه</h3>
+                  <div className="grid grid-cols-5 gap-1.5">
+                    {FACE_SHAPES.map((shape) => (
+                      <button
+                        key={shape.id}
+                        type="button"
+                        onClick={() => setConfig({ faceShape: shape.id })}
+                        className={`min-h-[44px] rounded-lg border px-1 text-[11px] sm:text-xs font-medium transition-colors cursor-pointer ${
+                          config.faceShape === shape.id
+                            ? 'border-[#d4af37] bg-[#d4af37] text-[#09090e] font-bold'
+                            : 'border-white/10 bg-[#151520] text-slate-300 hover:border-white/25'
+                        }`}
+                      >
+                        {shape.label}
+                      </button>
+                    ))}
+                  </div>
+                </section>
+              )}
 
               <section className="space-y-2.5 rounded-xl border border-white/10 bg-[#151520] p-3">
                 <h3 className="text-xs font-semibold text-[#f3d778]">تعبير العيون</h3>
@@ -1843,6 +1969,39 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
 
           {activeTab === 'outfit' && (
             <>
+              {isExternalModelActive && (
+                <section className="space-y-2">
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setUseExternalOriginalOutfit(true)}
+                      className={`flex-1 min-h-[44px] rounded-xl border px-3 py-2 text-right transition-colors cursor-pointer flex items-center justify-between ${
+                        useExternalOriginalOutfit
+                          ? 'border-[#d4af37] bg-[#d4af37]/20 text-white font-bold'
+                          : 'border-white/10 bg-[#151520] text-slate-300 hover:border-white/25'
+                      }`}
+                    >
+                      <div>
+                        <div className="text-xs font-bold">الملابس الأصلية للنموذج</div>
+                        <div className="text-[10px] text-slate-400">
+                          أو اختر أي زي بالأسفل لاستبدالها فوراً
+                        </div>
+                      </div>
+                      {useExternalOriginalOutfit && <Check className="w-4 h-4 text-[#f3d778]" />}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={resetExternalToDefault}
+                      title="إرجاع للافتراضي"
+                      className="min-h-[44px] shrink-0 rounded-xl border border-white/15 bg-[#151520] px-3 text-[11px] font-bold text-slate-200 hover:border-[#d4af37] hover:text-[#f3d778] flex items-center gap-1 cursor-pointer"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      <span>الافتراضي</span>
+                    </button>
+                  </div>
+                </section>
+              )}
+
               <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-[#161622] p-1 border border-white/10">
                 {[
                   { id: 'pieces' as const, label: 'القطع والتفاصيل' },
@@ -1868,21 +2027,26 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                   <section className="space-y-2">
                     <h3 className="text-xs font-semibold text-[#f3d778]">الزي العلوي</h3>
                     <div className="grid grid-cols-2 gap-2">
-                      {OUTFITS.map((outfit) => (
-                        <button
-                          key={outfit.id}
-                          type="button"
-                          onClick={() => setConfig({ outfitId: outfit.id })}
-                          className={`min-h-[50px] rounded-xl border px-3 py-2 text-right transition-colors cursor-pointer ${
-                            config.outfitId === outfit.id
-                              ? 'border-[#d4af37] bg-[#d4af37]/15 text-white'
-                              : 'border-white/10 bg-[#151520] text-slate-300 hover:border-white/25'
-                          }`}
-                        >
-                          <div className="text-xs font-semibold">{outfit.name}</div>
-                          <div className="text-[10px] text-slate-400 mt-0.5">{outfit.category}</div>
-                        </button>
-                      ))}
+                      {OUTFITS.map((outfit) => {
+                        const selected =
+                          (!isExternalModelActive || !useExternalOriginalOutfit) &&
+                          config.outfitId === outfit.id;
+                        return (
+                          <button
+                            key={outfit.id}
+                            type="button"
+                            onClick={() => setConfig({ outfitId: outfit.id })}
+                            className={`min-h-[50px] rounded-xl border px-3 py-2 text-right transition-colors cursor-pointer ${
+                              selected
+                                ? 'border-[#d4af37] bg-[#d4af37]/15 text-white'
+                                : 'border-white/10 bg-[#151520] text-slate-300 hover:border-white/25'
+                            }`}
+                          >
+                            <div className="text-xs font-semibold">{outfit.name}</div>
+                            <div className="text-[10px] text-slate-400 mt-0.5">{outfit.category}</div>
+                          </button>
+                        );
+                      })}
                     </div>
                   </section>
 
@@ -1890,40 +2054,50 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                     <div className="space-y-1.5">
                       <h3 className="text-xs font-semibold text-[#f3d778]">تصميم البنطال / السفلي</h3>
                       <div className="grid grid-cols-3 gap-1.5">
-                        {PANTS_STYLES.map((p) => (
-                          <button
-                            key={p.id}
-                            type="button"
-                            onClick={() => setConfig({ pantsStyle: p.id })}
-                            className={`min-h-[40px] rounded-lg border px-1.5 text-[11px] font-medium transition-colors cursor-pointer ${
-                              config.pantsStyle === p.id
-                                ? 'border-[#d4af37] bg-[#d4af37] text-[#09090e] font-bold'
-                                : 'border-white/10 bg-[#101018] text-slate-300 hover:border-white/25'
-                            }`}
-                          >
-                            {p.label}
-                          </button>
-                        ))}
+                        {PANTS_STYLES.map((p) => {
+                          const selected =
+                            (!isExternalModelActive || !useExternalOriginalOutfit) &&
+                            config.pantsStyle === p.id;
+                          return (
+                            <button
+                              key={p.id}
+                              type="button"
+                              onClick={() => setConfig({ pantsStyle: p.id })}
+                              className={`min-h-[40px] rounded-lg border px-1.5 text-[11px] font-medium transition-colors cursor-pointer ${
+                                selected
+                                  ? 'border-[#d4af37] bg-[#d4af37] text-[#09090e] font-bold'
+                                  : 'border-white/10 bg-[#101018] text-slate-300 hover:border-white/25'
+                              }`}
+                            >
+                              {p.label}
+                            </button>
+                          );
+                        })}
                       </div>
                     </div>
 
                     <div className="space-y-1.5 pt-2 border-t border-white/5">
                       <h3 className="text-xs font-semibold text-[#f3d778]">شكل الحذاء</h3>
                       <div className="grid grid-cols-2 gap-2">
-                        {SHOES_STYLES.map((s) => (
-                          <button
-                            key={s.id}
-                            type="button"
-                            onClick={() => setConfig({ shoesStyle: s.id })}
-                            className={`min-h-[40px] rounded-lg border px-2 text-xs font-medium transition-colors cursor-pointer ${
-                              config.shoesStyle === s.id
-                                ? 'border-[#d4af37] bg-[#d4af37]/20 text-[#f3d778] font-bold'
-                                : 'border-white/10 bg-[#101018] text-slate-300'
-                            }`}
-                          >
-                            {s.label}
-                          </button>
-                        ))}
+                        {SHOES_STYLES.map((s) => {
+                          const selected =
+                            (!isExternalModelActive || !useExternalOriginalOutfit) &&
+                            config.shoesStyle === s.id;
+                          return (
+                            <button
+                              key={s.id}
+                              type="button"
+                              onClick={() => setConfig({ shoesStyle: s.id })}
+                              className={`min-h-[40px] rounded-lg border px-2 text-xs font-medium transition-colors cursor-pointer ${
+                                selected
+                                  ? 'border-[#d4af37] bg-[#d4af37]/20 text-[#f3d778] font-bold'
+                                  : 'border-white/10 bg-[#101018] text-slate-300'
+                              }`}
+                            >
+                              {s.label}
+                            </button>
+                          );
+                        })}
                       </div>
                     </div>
 
@@ -1970,6 +2144,26 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
 
               {outfitSubTab === 'colors' && (
                 <section className="space-y-3 rounded-xl border border-white/10 bg-[#151520] p-3">
+                  {isExternalModelActive &&
+                    (externalColorOverrides.outfit ||
+                      externalColorOverrides.pants ||
+                      externalColorOverrides.shoes ||
+                      externalColorOverrides.accent) && (
+                      <div className="flex items-center justify-between pb-2 border-b border-white/10">
+                        <span className="text-[11px] text-slate-300">إعادة ألوان الملابس الأصلية</span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            resetExternalColorOverride(['outfit', 'pants', 'shoes', 'accent'])
+                          }
+                          className="inline-flex items-center gap-1 rounded-lg border border-white/15 bg-[#101018] px-2.5 py-1 text-[10px] font-bold text-[#f3d778] hover:border-[#d4af37] cursor-pointer"
+                        >
+                          <RotateCcw className="w-3 h-3" />
+                          <span>الألوان الأصلية</span>
+                        </button>
+                      </div>
+                    )}
+
                   <div className="space-y-2">
                     <div className="flex items-center justify-between">
                       <h3 className="text-xs font-semibold text-[#f3d778]">لون القميص / المعطف</h3>
@@ -1982,28 +2176,31 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                       />
                     </div>
                     <div className="grid grid-cols-4 gap-2">
-                      {OUTFIT_COLORS.map((c) => (
-                        <button
-                          key={c.hex}
-                          type="button"
-                          title={c.name}
-                          onClick={() => setConfig({ outfitColor: c.hex })}
-                          className={`h-11 rounded-xl border-2 flex items-center justify-center transition-transform cursor-pointer ${
-                            config.outfitColor.toLowerCase() === c.hex.toLowerCase()
-                              ? 'border-[#d4af37] scale-105'
-                              : 'border-white/15'
-                          }`}
-                          style={{ backgroundColor: c.hex }}
-                        >
-                          {config.outfitColor.toLowerCase() === c.hex.toLowerCase() && (
-                            <Check
-                              className={`w-4 h-4 ${
-                                c.hex === '#f4f6fa' ? 'text-[#09090e]' : 'text-white'
-                              }`}
-                            />
-                          )}
-                        </button>
-                      ))}
+                      {OUTFIT_COLORS.map((c) => {
+                        const selected =
+                          (!isExternalModelActive || !useExternalOriginalOutfit || externalColorOverrides.outfit) &&
+                          config.outfitColor.toLowerCase() === c.hex.toLowerCase();
+                        return (
+                          <button
+                            key={c.hex}
+                            type="button"
+                            title={c.name}
+                            onClick={() => setConfig({ outfitColor: c.hex })}
+                            className={`h-11 rounded-xl border-2 flex items-center justify-center transition-transform cursor-pointer ${
+                              selected ? 'border-[#d4af37] scale-105' : 'border-white/15'
+                            }`}
+                            style={{ backgroundColor: c.hex }}
+                          >
+                            {selected && (
+                              <Check
+                                className={`w-4 h-4 ${
+                                  c.hex === '#f4f6fa' ? 'text-[#09090e]' : 'text-white'
+                                }`}
+                              />
+                            )}
+                          </button>
+                        );
+                      })}
                     </div>
                   </div>
 
@@ -2019,30 +2216,33 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                       />
                     </div>
                     <div className="grid grid-cols-4 gap-2">
-                      {PANTS_COLORS.map((c) => (
-                        <button
-                          key={c.hex}
-                          type="button"
-                          title={c.name}
-                          onClick={() => setConfig({ pantsColor: c.hex })}
-                          className={`h-11 rounded-xl border-2 flex items-center justify-center transition-transform cursor-pointer ${
-                            config.pantsColor.toLowerCase() === c.hex.toLowerCase()
-                              ? 'border-[#d4af37] scale-105'
-                              : 'border-white/15'
-                          }`}
-                          style={{ backgroundColor: c.hex }}
-                        >
-                          {config.pantsColor.toLowerCase() === c.hex.toLowerCase() && (
-                            <Check
-                              className={`w-4 h-4 ${
-                                c.hex === '#eceff4' || c.hex === '#cfc5b4'
-                                  ? 'text-[#09090e]'
-                                  : 'text-white'
-                              }`}
-                            />
-                          )}
-                        </button>
-                      ))}
+                      {PANTS_COLORS.map((c) => {
+                        const selected =
+                          (!isExternalModelActive || !useExternalOriginalOutfit || externalColorOverrides.pants) &&
+                          config.pantsColor.toLowerCase() === c.hex.toLowerCase();
+                        return (
+                          <button
+                            key={c.hex}
+                            type="button"
+                            title={c.name}
+                            onClick={() => setConfig({ pantsColor: c.hex })}
+                            className={`h-11 rounded-xl border-2 flex items-center justify-center transition-transform cursor-pointer ${
+                              selected ? 'border-[#d4af37] scale-105' : 'border-white/15'
+                            }`}
+                            style={{ backgroundColor: c.hex }}
+                          >
+                            {selected && (
+                              <Check
+                                className={`w-4 h-4 ${
+                                  c.hex === '#eceff4' || c.hex === '#cfc5b4'
+                                    ? 'text-[#09090e]'
+                                    : 'text-white'
+                                }`}
+                              />
+                            )}
+                          </button>
+                        );
+                      })}
                     </div>
                   </div>
 
@@ -2058,51 +2258,64 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                       />
                     </div>
                     <div className="grid grid-cols-5 gap-2">
-                      {['#12121a', '#3b2416', '#334155', '#eceff4', '#581c87'].map((hex) => (
-                        <button
-                          key={hex}
-                          type="button"
-                          onClick={() => setConfig({ shoesColor: hex })}
-                          className={`h-11 rounded-xl border-2 flex items-center justify-center transition-transform cursor-pointer ${
-                            config.shoesColor.toLowerCase() === hex.toLowerCase()
-                              ? 'border-[#d4af37] scale-105'
-                              : 'border-white/15'
-                          }`}
-                          style={{ backgroundColor: hex }}
-                        >
-                          {config.shoesColor.toLowerCase() === hex.toLowerCase() && (
-                            <Check
-                              className={`w-4 h-4 ${
-                                hex === '#eceff4' ? 'text-[#09090e]' : 'text-white'
-                              }`}
-                            />
-                          )}
-                        </button>
-                      ))}
+                      {['#12121a', '#3b2416', '#334155', '#eceff4', '#581c87'].map((hex) => {
+                        const selected =
+                          (!isExternalModelActive || !useExternalOriginalOutfit || externalColorOverrides.shoes) &&
+                          config.shoesColor.toLowerCase() === hex.toLowerCase();
+                        return (
+                          <button
+                            key={hex}
+                            type="button"
+                            onClick={() => setConfig({ shoesColor: hex })}
+                            className={`h-11 rounded-xl border-2 flex items-center justify-center transition-transform cursor-pointer ${
+                              selected ? 'border-[#d4af37] scale-105' : 'border-white/15'
+                            }`}
+                            style={{ backgroundColor: hex }}
+                          >
+                            {selected && (
+                              <Check
+                                className={`w-4 h-4 ${
+                                  hex === '#eceff4' ? 'text-[#09090e]' : 'text-white'
+                                }`}
+                              />
+                            )}
+                          </button>
+                        );
+                      })}
                     </div>
                   </div>
 
                   <div className="space-y-2 pt-2 border-t border-white/5">
-                    <h3 className="text-xs font-semibold text-[#f3d778]">لون التفاصيل والزخرفة</h3>
+                    <div className="flex items-center justify-between">
+                      <h3 className="text-xs font-semibold text-[#f3d778]">لون التفاصيل والزخرفة</h3>
+                      <input
+                        type="color"
+                        aria-label="لون الزخرفة المخصص"
+                        value={config.outfitAccentColor}
+                        onChange={(e) => setConfig({ outfitAccentColor: e.target.value })}
+                        className="w-8 h-8 rounded-md bg-transparent border border-white/20 cursor-pointer"
+                      />
+                    </div>
                     <div className="grid grid-cols-5 gap-2">
-                      {ACCENT_COLORS.map((c) => (
-                        <button
-                          key={c.hex}
-                          type="button"
-                          title={c.name}
-                          onClick={() => setConfig({ outfitAccentColor: c.hex })}
-                          className={`h-11 rounded-xl border-2 flex items-center justify-center transition-transform cursor-pointer ${
-                            config.outfitAccentColor.toLowerCase() === c.hex.toLowerCase()
-                              ? 'border-white scale-105'
-                              : 'border-white/15'
-                          }`}
-                          style={{ backgroundColor: c.hex }}
-                        >
-                          {config.outfitAccentColor.toLowerCase() === c.hex.toLowerCase() && (
-                            <Check className="w-4 h-4 text-[#09090e]" />
-                          )}
-                        </button>
-                      ))}
+                      {ACCENT_COLORS.map((c) => {
+                        const selected =
+                          (!isExternalModelActive || !useExternalOriginalOutfit || externalColorOverrides.accent) &&
+                          config.outfitAccentColor.toLowerCase() === c.hex.toLowerCase();
+                        return (
+                          <button
+                            key={c.hex}
+                            type="button"
+                            title={c.name}
+                            onClick={() => setConfig({ outfitAccentColor: c.hex })}
+                            className={`h-11 rounded-xl border-2 flex items-center justify-center transition-transform cursor-pointer ${
+                              selected ? 'border-white scale-105' : 'border-white/15'
+                            }`}
+                            style={{ backgroundColor: c.hex }}
+                          >
+                            {selected && <Check className="w-4 h-4 text-[#09090e]" />}
+                          </button>
+                        );
+                      })}
                     </div>
                   </div>
                 </section>
