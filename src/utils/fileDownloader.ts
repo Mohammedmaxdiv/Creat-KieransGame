@@ -53,13 +53,14 @@ export function dismissDownloadNotification() {
 }
 
 function arrayBufferToBase64(buffer: ArrayBuffer): string {
-  let binary = '';
   const bytes = new Uint8Array(buffer);
-  const len = bytes.byteLength;
-  for (let i = 0; i < len; i++) {
-    binary += String.fromCharCode(bytes[i]);
+  const chunkSize = 0x2000;
+  const parts: string[] = [];
+  for (let i = 0; i < bytes.byteLength; i += chunkSize) {
+    const sub = bytes.subarray(i, Math.min(i + chunkSize, bytes.byteLength));
+    parts.push(String.fromCharCode(...sub));
   }
-  return btoa(binary);
+  return btoa(parts.join(''));
 }
 
 /**
@@ -104,7 +105,7 @@ export async function downloadAndSaveModelFile(
 
       // 2. Save directly into phone's main Documents / Downloads folder
       const base64Data = arrayBufferToBase64(buffer);
-      const safeFilename = filename.endsWith('.vrm') || filename.endsWith('.glb') ? filename : `${filename}.vrm`;
+      const safeFilename = /\.(vrm|glb|gltf|json)$/i.test(filename) ? filename : `${filename}.vrm`;
       const savePath = `KARINS/${safeFilename}`;
 
       await Filesystem.writeFile({

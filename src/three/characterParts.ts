@@ -1055,6 +1055,8 @@ export function buildOutfitGroups(options: {
   showHarness: boolean;
   gender: 'male' | 'female';
   fit: OutfitFitParams;
+  includeTop?: boolean;
+  includePants?: boolean;
 }): OutfitAttachments {
   const {
     outfitId,
@@ -1066,6 +1068,8 @@ export function buildOutfitGroups(options: {
     showHarness,
     gender,
     fit,
+    includeTop = true,
+    includePants = true,
   } = options;
 
   const mainMat = createMat(outfitColor, 0.48, 0.06);
@@ -1095,25 +1099,27 @@ export function buildOutfitGroups(options: {
   const rightThigh = new THREE.Group();
   rightThigh.name = 'CustomOutfitRThigh';
 
-  // Sync waist belt radius cleanly outside trousers/torso morphs
-  const beltEnv = evalTorsoEnvelope(1.022, gender, fit, 0.020);
-  const belt = new THREE.Mesh(
-    new THREE.CylinderGeometry(beltEnv.rx * 0.99, beltEnv.rx * 1.04, 0.042, 32),
-    outfitId === 0 ? beltLeatherMat : leatherMat,
-  );
-  belt.scale.set(1.0, 1.0, beltEnv.rzF / beltEnv.rx);
-  belt.position.set(0, 0.012, 0);
-  belt.castShadow = true;
-  spine.add(belt);
+  // Sync waist belt radius cleanly outside trousers/torso morphs (only when top outfit is enabled)
+  if (includeTop) {
+    const beltEnv = evalTorsoEnvelope(1.022, gender, fit, 0.020);
+    const belt = new THREE.Mesh(
+      new THREE.CylinderGeometry(beltEnv.rx * 0.99, beltEnv.rx * 1.04, 0.042, 32),
+      outfitId === 0 ? beltLeatherMat : leatherMat,
+    );
+    belt.scale.set(1.0, 1.0, beltEnv.rzF / beltEnv.rx);
+    belt.position.set(0, 0.012, 0);
+    belt.castShadow = true;
+    spine.add(belt);
 
-  const bucklePlate = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.03, 0.01), accentMat);
-  bucklePlate.position.set(0, 0.012, beltEnv.rzF + 0.004);
-  spine.add(bucklePlate);
+    const bucklePlate = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.03, 0.01), accentMat);
+    bucklePlate.position.set(0, 0.012, beltEnv.rzF + 0.004);
+    spine.add(bucklePlate);
+  }
 
   // Thigh-rigged cargo pockets synced with leg limbThickness & hipsBroad
   const legScale = 1 + fit.weight * 0.14 + fit.muscle * 0.1 + (fit.limbThickness - 1) * 0.25;
   const hipOffset = (fit.hipsWidth - 1) * 0.018;
-  if (pantsStyle === 'cargo') {
+  if (includePants && pantsStyle === 'cargo') {
     for (const [thighG, side] of [
       [leftThigh, 1],
       [rightThigh, -1],
@@ -1131,7 +1137,7 @@ export function buildOutfitGroups(options: {
 
   // Modular Pleated Skirt synced with hipWidth & weight
   const hipEnv = evalTorsoEnvelope(0.95, gender, fit, 0.024);
-  if (pantsStyle === 'skirt') {
+  if (includePants && pantsStyle === 'skirt') {
     const radialSegs = 40;
     const pleatGeom = new THREE.CylinderGeometry(hipEnv.rx * 1.06, hipEnv.rx * 1.65, 0.31, radialSegs, 4, true);
     const pPos = pleatGeom.attributes.position;
@@ -1323,7 +1329,8 @@ export function buildOutfitGroups(options: {
 
   const baseClr = 0.026;
 
-  switch (outfitId) {
+  if (includeTop) {
+    switch (outfitId) {
     case 0: {
       const shirtShell = new THREE.Mesh(
         createTorsoGarmentShell({ gender, fit, yBottom: -0.21, yTop: 0.162, clearance: baseClr, openVNeck: true }),
@@ -1561,6 +1568,7 @@ export function buildOutfitGroups(options: {
       if (showHarness) addFlatHarness(baseClr);
       break;
     }
+  }
   }
 
   return {

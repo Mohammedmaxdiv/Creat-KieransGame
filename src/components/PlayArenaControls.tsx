@@ -143,7 +143,9 @@ export const PlayArenaControls: React.FC = () => {
 
   const [listeningAction, setListeningAction] = useState<PlayKeyAction | null>(null);
   const [pressedCodes, setPressedCodes] = useState<Record<string, boolean>>({});
-  const [keysExpanded, setKeysExpanded] = useState(true);
+  const [keysExpanded, setKeysExpanded] = useState(() =>
+    typeof window !== 'undefined' ? window.innerHeight > 500 : true,
+  );
   const touchMoveRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const keyMoveRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const pressedSetRef = useRef<Set<string>>(new Set());

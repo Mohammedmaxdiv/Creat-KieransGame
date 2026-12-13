@@ -15,26 +15,10 @@ import {
 
 export const BASE_MODELS: BaseModelOption[] = [
   {
-    id: 'shinobi',
-    name: 'سورا KARINS',
-    subtitle: 'نموذج VRM 1.0 شبابي',
-    url: '/models/karins_shinobi.vrm',
-    format: 'VRM',
-    defaultGender: 'male',
-  },
-  {
-    id: 'valkyrie',
-    name: 'آريا KARINS',
-    subtitle: 'نموذج VRM 1.0 أنثوي',
-    url: '/models/karins_valkyrie.vrm',
-    format: 'VRM',
-    defaultGender: 'female',
-  },
-  {
-    id: 'ronin',
-    name: 'كاين KARINS',
-    subtitle: 'نموذج GLB كلاسيك',
-    url: '/models/karins_ronin.glb',
+    id: 'blank',
+    name: 'مجسم بشري تشريحي من الإنترنت (CC0)',
+    subtitle: 'جسم بشري مفتوح المصدر من الإنترنت — للإنشاء من الصفر',
+    url: 'https://raw.githubusercontent.com/kblood/CharacterCreator/master/output/base_body.glb',
     format: 'GLB',
     defaultGender: 'male',
   },
@@ -58,6 +42,7 @@ export const BODY_PRESETS: {
 ];
 
 export const SKIN_COLORS: { name: string; hex: string }[] = [
+  { name: 'أبيض خالص (مجسم من الصفر)', hex: '#ffffff' },
   { name: 'بورسلين ناصع', hex: '#fce4d8' },
   { name: 'طبيعي دافئ', hex: '#f2ccb7' },
   { name: 'قمحي ناعم', hex: '#e4b393' },

@@ -397,7 +397,7 @@ export const Viewport3D = forwardRef<Viewport3DHandle>((_, ref) => {
   }));
 
   return (
-    <div className="relative w-full h-full min-h-[220px] overflow-hidden bg-[#09090e] touch-none select-none">
+    <div className="relative w-full h-full min-h-[140px] overflow-hidden bg-[#09090e] touch-none select-none">
       {/* Subtle Violet Studio Aura Backdrop */}
       <div
         aria-hidden="true"

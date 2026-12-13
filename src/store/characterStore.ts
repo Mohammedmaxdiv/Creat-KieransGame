@@ -22,10 +22,12 @@ import {
 } from '../data/catalogs';
 import {
   AppPageId,
+  BodyPartEditorId,
   BodyPresetId,
   CameraPresetId,
   CharacterConfig,
   EditorTabId,
+  EnabledCharacterParts,
   ExternalColorOverrides,
   JointPoseConfig,
   PlayKeyAction,
@@ -35,12 +37,37 @@ import {
   TestMotionId,
 } from '../types/character';
 import { playInput, resetPlayInputState } from '../utils/playInput';
+import { BLANK_WHITE_MODEL_ID, isInternetBaseModelId } from '../utils/modelCache';
 
 const STORAGE_KEY = 'karins_saved_characters_v1';
-const DRAFT_STORAGE_KEY = 'karins_active_draft_v2';
+const DRAFT_STORAGE_KEY = 'karins_active_draft_v3';
 const ALL_DESIGNED_KEY = 'karins_all_designed_v2';
 const ACTIVE_ONLINE_MODEL_KEY = 'karins_active_online_model_v1';
 const PLAY_KEYS_STORAGE_KEY = 'karins_play_keys_v1';
+
+export const DEFAULT_ENABLED_PARTS: EnabledCharacterParts = {
+  eyes: false,
+  nose: false,
+  mouth: false,
+  brows: false,
+  ears: false,
+  hair: false,
+  outfit: false,
+  pants: false,
+  shoes: false,
+};
+
+export const FULL_ENABLED_PARTS: EnabledCharacterParts = {
+  eyes: true,
+  nose: true,
+  mouth: true,
+  brows: true,
+  ears: true,
+  hair: true,
+  outfit: true,
+  pants: true,
+  shoes: true,
+};
 
 export const DEFAULT_PLAY_KEY_BINDINGS: PlayKeyBindings = {
   forward: 'KeyW',
@@ -82,9 +109,16 @@ function writePlayKeyBindings(bindings: PlayKeyBindings) {
 
 function readActiveOnlineModelId(): string | null {
   try {
-    return localStorage.getItem(ACTIVE_ONLINE_MODEL_KEY) || null;
+    const val = localStorage.getItem(ACTIVE_ONLINE_MODEL_KEY);
+    if (!val) return BLANK_WHITE_MODEL_ID;
+    // Accept real open-source CC0 internet base meshes or user-downloaded custom URLs
+    if (isInternetBaseModelId(val) || val.startsWith('custom_url_')) {
+      return val;
+    }
+    localStorage.removeItem(ACTIVE_ONLINE_MODEL_KEY);
+    return BLANK_WHITE_MODEL_ID;
   } catch {
-    return null;
+    return BLANK_WHITE_MODEL_ID;
   }
 }
 
@@ -101,8 +135,8 @@ function writeActiveOnlineModelId(id: string | null) {
 }
 
 export const DEFAULT_CHARACTER_CONFIG: CharacterConfig = {
-  name: 'شخصية كارينز',
-  baseModelId: 'shinobi',
+  name: 'شخصية جديدة من الصفر',
+  baseModelId: 'blank',
   gender: 'male',
   bodyPreset: 'normal',
   height: 1.0,
@@ -131,7 +165,7 @@ export const DEFAULT_CHARACTER_CONFIG: CharacterConfig = {
   eyeSpacing: 0.0,
   eyeHeight: 0.0,
 
-  skinColor: '#fce4d8',
+  skinColor: '#ffffff',
   eyeColor: '#dc2626',
 
   hairStyle: 0,
@@ -148,9 +182,9 @@ export const DEFAULT_CHARACTER_CONFIG: CharacterConfig = {
   faceShape: 'classic',
   eyeExpression: 'neutral',
   eyeExpressionIntensity: 0.8,
-  mouthExpression: 'smile',
+  mouthExpression: 'neutral',
   mouthExpressionIntensity: 0.35,
-  browExpression: 'angry',
+  browExpression: 'neutral',
   browExpressionIntensity: 0.3,
 
   outfitId: 0,
@@ -161,7 +195,7 @@ export const DEFAULT_CHARACTER_CONFIG: CharacterConfig = {
   shoesStyle: 'tall',
   shoesColor: '#12121a',
   sleeveStyle: 'auto',
-  showHarness: true,
+  showHarness: false,
 
   accessories: {
     glasses: false,
@@ -170,13 +204,28 @@ export const DEFAULT_CHARACTER_CONFIG: CharacterConfig = {
     scarf: false,
   },
 
-  pose: 'confident',
-  joints: { ...POSE_PRESETS.confident },
+  enabledParts: { ...DEFAULT_ENABLED_PARTS },
+
+  pose: 'idle',
+  joints: { ...DEFAULT_JOINTS },
+};
+
+const safeNum = (v: unknown, fallback: number, min: number, max: number): number => {
+  const n = typeof v === 'number' ? v : Number(v);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, n));
+};
+
+const safeHex = (v: unknown, fallback: string): string => {
+  if (typeof v !== 'string') return fallback;
+  const trimmed = v.trim();
+  return /^#[0-9a-fA-F]{6}$/.test(trimmed) ? trimmed : fallback;
 };
 
 export function sanitizeCharacterConfig(
   raw: Partial<CharacterConfig> & {
     accessories?: Record<string, boolean>;
+    enabledParts?: Partial<EnabledCharacterParts>;
     pose?: string;
     joints?: Partial<JointPoseConfig>;
   },
@@ -185,26 +234,72 @@ export function sanitizeCharacterConfig(
   const pose = validPoses.includes(raw.pose as PoseId) ? (raw.pose as PoseId) : 'idle';
   const presetJoints = pose !== 'custom' ? POSE_PRESETS[pose] : DEFAULT_JOINTS;
 
+  const rawJoints = (raw.joints || {}) as Record<string, unknown>;
+  const mergedJoints: JointPoseConfig = { ...presetJoints };
+  for (const key of Object.keys(DEFAULT_JOINTS) as (keyof JointPoseConfig)[]) {
+    if (key in rawJoints) {
+      mergedJoints[key] = safeNum(rawJoints[key], presetJoints[key], -3.2, 3.2);
+    }
+  }
+
   return {
     ...DEFAULT_CHARACTER_CONFIG,
     ...raw,
-    hairStyle: typeof raw.hairStyle === 'number' && raw.hairStyle >= 0 && raw.hairStyle <= 11 ? raw.hairStyle : 0,
-    bangsLength: typeof raw.bangsLength === 'number' ? raw.bangsLength : 1.0,
-    hairVolume: typeof raw.hairVolume === 'number' ? raw.hairVolume : 1.0,
-    hairSheen: typeof raw.hairSheen === 'number' ? raw.hairSheen : 0.65,
-    hairMessiness: typeof raw.hairMessiness === 'number' ? raw.hairMessiness : 0.25,
+    baseModelId: 'blank',
+    gender: raw.gender === 'female' ? 'female' : 'male',
+    height: safeNum(raw.height, DEFAULT_CHARACTER_CONFIG.height, 0.75, 1.35),
+    weight: safeNum(raw.weight, DEFAULT_CHARACTER_CONFIG.weight, 0.0, 1.0),
+    shoulderWidth: safeNum(raw.shoulderWidth, 1.0, 0.7, 1.4),
+    chestScale: safeNum(raw.chestScale, 1.0, 0.7, 1.45),
+    waistWidth: safeNum(raw.waistWidth, 1.0, 0.65, 1.4),
+    hipsWidth: safeNum(raw.hipsWidth, 1.0, 0.7, 1.45),
+    limbThickness: safeNum(raw.limbThickness, 1.0, 0.7, 1.35),
+    handSize: safeNum(raw.handSize, 1.0, 0.65, 1.45),
+    footSize: safeNum(raw.footSize, 1.0, 0.65, 1.45),
+    neckLength: safeNum(raw.neckLength, 1.0, 0.7, 1.4),
+    neckThickness: safeNum(raw.neckThickness, 1.0, 0.7, 1.4),
+    headSize: safeNum(raw.headSize, 1.0, 0.72, 1.4),
+    headWidth: safeNum(raw.headWidth, 1.0, 0.75, 1.35),
+    headHeight: safeNum(raw.headHeight, 1.0, 0.75, 1.35),
+    jawWidth: safeNum(raw.jawWidth, 1.0, 0.68, 1.4),
+    noseSize: safeNum(raw.noseSize, 1.0, 0.5, 1.8),
+    mouthWidth: safeNum(raw.mouthWidth, 1.0, 0.6, 1.6),
+    earSize: safeNum(raw.earSize, 1.0, 0.5, 1.7),
+    eyeSize: safeNum(raw.eyeSize, DEFAULT_CHARACTER_CONFIG.eyeSize, 0.0, 1.0),
+    leftEyeSize: safeNum(raw.leftEyeSize, 1.0, 0.6, 1.45),
+    rightEyeSize: safeNum(raw.rightEyeSize, 1.0, 0.6, 1.45),
+    eyeSpacing: safeNum(raw.eyeSpacing, 0.0, -0.5, 0.5),
+    eyeHeight: safeNum(raw.eyeHeight, 0.0, -0.5, 0.5),
+    skinColor: safeHex(raw.skinColor, DEFAULT_CHARACTER_CONFIG.skinColor),
+    eyeColor: safeHex(raw.eyeColor, DEFAULT_CHARACTER_CONFIG.eyeColor),
+    hairStyle: Math.round(safeNum(raw.hairStyle, 0, 0, 11)),
+    hairColor: safeHex(raw.hairColor, DEFAULT_CHARACTER_CONFIG.hairColor),
+    hairLength: safeNum(raw.hairLength, 1.0, 0.5, 1.8),
+    bangsLength: safeNum(raw.bangsLength, 1.0, 0.5, 1.6),
+    hairVolume: safeNum(raw.hairVolume, 1.0, 0.65, 1.6),
+    hairSheen: safeNum(raw.hairSheen, 0.65, 0.0, 1.0),
+    hairMessiness: safeNum(raw.hairMessiness, 0.25, 0.0, 1.0),
     showAhoge: raw.showAhoge !== undefined ? Boolean(raw.showAhoge) : true,
     showFlyaways: raw.showFlyaways !== undefined ? Boolean(raw.showFlyaways) : true,
+    eyeExpressionIntensity: safeNum(raw.eyeExpressionIntensity, 0.8, 0, 1),
+    mouthExpressionIntensity: safeNum(raw.mouthExpressionIntensity, 0.35, 0, 1),
+    browExpressionIntensity: safeNum(raw.browExpressionIntensity, 0.3, 0, 1),
+    outfitId: Math.round(safeNum(raw.outfitId, 0, 0, 9)),
+    outfitColor: safeHex(raw.outfitColor, DEFAULT_CHARACTER_CONFIG.outfitColor),
+    outfitAccentColor: safeHex(raw.outfitAccentColor, DEFAULT_CHARACTER_CONFIG.outfitAccentColor),
+    pantsColor: safeHex(raw.pantsColor, DEFAULT_CHARACTER_CONFIG.pantsColor),
+    shoesColor: safeHex(raw.shoesColor, DEFAULT_CHARACTER_CONFIG.shoesColor),
     pose,
-    joints: {
-      ...presetJoints,
-      ...(raw.joints || {}),
-    },
+    joints: mergedJoints,
     accessories: {
       glasses: Boolean(raw.accessories?.glasses),
       hat: Boolean(raw.accessories?.hat),
       headphones: Boolean(raw.accessories?.headphones),
       scarf: Boolean(raw.accessories?.scarf),
+    },
+    enabledParts: {
+      ...DEFAULT_ENABLED_PARTS,
+      ...(raw.enabledParts || {}),
     },
   };
 }
@@ -219,7 +314,11 @@ function readActiveDraft(): CharacterConfig {
   } catch {
     // fallback
   }
-  return { ...DEFAULT_CHARACTER_CONFIG, joints: { ...POSE_PRESETS.confident } };
+  return {
+    ...DEFAULT_CHARACTER_CONFIG,
+    enabledParts: { ...DEFAULT_ENABLED_PARTS },
+    joints: { ...DEFAULT_JOINTS },
+  };
 }
 
 function writeActiveDraft(cfg: CharacterConfig) {
@@ -289,6 +388,7 @@ interface CharacterStoreState {
   savedCharacters: SavedCharacter[];
   allDesignedCharacters: SavedCharacter[];
   activeTab: EditorTabId;
+  selectedBodyPart: BodyPartEditorId;
   cameraPreset: CameraPresetId;
   autoRotate: boolean;
   showLeva: boolean;
@@ -306,6 +406,10 @@ interface CharacterStoreState {
   playKeyBindings: PlayKeyBindings;
 
   setActivePage: (page: AppPageId) => void;
+  setSelectedBodyPart: (part: BodyPartEditorId) => void;
+  setEnabledParts: (partial: Partial<EnabledCharacterParts>) => void;
+  toggleEnabledPart: (part: keyof EnabledCharacterParts) => void;
+  resetToBlankWhite: () => void;
   setIsTestingMotion: (val: boolean) => void;
   setTestMotion: (motion: TestMotionId) => void;
   setPlaySprintMode: (val: boolean) => void;
@@ -373,19 +477,23 @@ function queueAutoDraftSave(cfg: CharacterConfig, set: any, get: any) {
   }, 350);
 }
 
+const initialOnlineId = readActiveOnlineModelId();
+const initialIsInternetBase = isInternetBaseModelId(initialOnlineId);
+
 export const useCharacterStore = create<CharacterStoreState>((set, get) => ({
   config: readActiveDraft(),
   savedCharacters: readSavedCharacters(),
   allDesignedCharacters: readAllDesignedCharacters(),
   activeTab: 'body',
+  selectedBodyPart: 'base',
   cameraPreset: 'full',
   autoRotate: false,
   showLeva: false,
   customModelUrl: null,
   customModelName: null,
-  activeOnlineModelId: readActiveOnlineModelId(),
-  useExternalOriginalHair: true,
-  useExternalOriginalOutfit: true,
+  activeOnlineModelId: initialOnlineId,
+  useExternalOriginalHair: !initialIsInternetBase,
+  useExternalOriginalOutfit: !initialIsInternetBase,
   externalColorOverrides: { ...DEFAULT_EXTERNAL_COLOR_OVERRIDES },
   lastNotice: null,
   activePage: 'studio',
@@ -393,6 +501,52 @@ export const useCharacterStore = create<CharacterStoreState>((set, get) => ({
   testMotion: 'idle',
   playSprintMode: false,
   playKeyBindings: readPlayKeyBindings(),
+
+  setSelectedBodyPart: (selectedBodyPart) => set({ selectedBodyPart }),
+  setEnabledParts: (partial) =>
+    set((state) => {
+      const nextConfig: CharacterConfig = {
+        ...state.config,
+        enabledParts: { ...state.config.enabledParts, ...partial },
+      };
+      queueAutoDraftSave(nextConfig, set, get);
+      return { config: nextConfig };
+    }),
+  toggleEnabledPart: (part) =>
+    set((state) => {
+      const nextVal = !state.config.enabledParts[part];
+      const nextConfig: CharacterConfig = {
+        ...state.config,
+        enabledParts: { ...state.config.enabledParts, [part]: nextVal },
+      };
+      queueAutoDraftSave(nextConfig, set, get);
+      return { config: nextConfig };
+    }),
+  resetToBlankWhite: () => {
+    const state = get();
+    const targetInternetId =
+      !state.customModelUrl && isInternetBaseModelId(state.activeOnlineModelId)
+        ? state.activeOnlineModelId!
+        : BLANK_WHITE_MODEL_ID;
+    const nextConfig: CharacterConfig = {
+      ...DEFAULT_CHARACTER_CONFIG,
+      enabledParts: { ...DEFAULT_ENABLED_PARTS },
+      accessories: { glasses: false, hat: false, headphones: false, scarf: false },
+      joints: { ...DEFAULT_JOINTS },
+    };
+    queueAutoDraftSave(nextConfig, set, get);
+    writeActiveOnlineModelId(targetInternetId);
+    set({
+      customModelUrl: null,
+      customModelName: null,
+      activeOnlineModelId: targetInternetId,
+      useExternalOriginalHair: false,
+      useExternalOriginalOutfit: false,
+      externalColorOverrides: { ...DEFAULT_EXTERNAL_COLOR_OVERRIDES },
+      config: nextConfig,
+      lastNotice: 'تم تفريغ المجسم البشري الأبيض للبناء من الصفر بدون ملامح أو ملابس',
+    });
+  },
 
   setActivePage: (activePage) => {
     resetPlayInputState();
@@ -429,18 +583,24 @@ export const useCharacterStore = create<CharacterStoreState>((set, get) => ({
     set((state) => {
       const nextConfig = { ...state.config, ...partial };
       queueAutoDraftSave(nextConfig, set, get);
-      if (partial.baseModelId !== undefined && state.activeOnlineModelId !== null) {
-        writeActiveOnlineModelId(null);
-        return { config: nextConfig, activeOnlineModelId: null };
-      }
 
       const isExt = Boolean(state.activeOnlineModelId || state.customModelUrl);
       if (!isExt) {
         return { config: nextConfig };
       }
 
+      const isBlankInternet =
+        !state.customModelUrl && isInternetBaseModelId(state.activeOnlineModelId);
+
       const nextOverrides = { ...state.externalColorOverrides };
-      if (partial.skinColor !== undefined) nextOverrides.skin = true;
+      if (partial.skinColor !== undefined) {
+        nextOverrides.skin =
+          isBlankInternet &&
+          (partial.skinColor.toLowerCase() === '#ffffff' ||
+            partial.skinColor.toLowerCase() === '#f8fafc')
+            ? false
+            : true;
+      }
       if (partial.eyeColor !== undefined) nextOverrides.eyes = true;
       if (partial.hairColor !== undefined) nextOverrides.hair = true;
       if (partial.outfitColor !== undefined) nextOverrides.outfit = true;
@@ -448,12 +608,13 @@ export const useCharacterStore = create<CharacterStoreState>((set, get) => ({
       if (partial.shoesColor !== undefined) nextOverrides.shoes = true;
       if (partial.outfitAccentColor !== undefined) nextOverrides.accent = true;
 
-      const nextOriginalOutfit =
-        partial.outfitId !== undefined ||
-        partial.pantsStyle !== undefined ||
-        partial.shoesStyle !== undefined ||
-        partial.sleeveStyle !== undefined ||
-        partial.showHarness !== undefined
+      const nextOriginalOutfit = isBlankInternet
+        ? false
+        : partial.outfitId !== undefined ||
+            partial.pantsStyle !== undefined ||
+            partial.shoesStyle !== undefined ||
+            partial.sleeveStyle !== undefined ||
+            partial.showHarness !== undefined
           ? false
           : state.useExternalOriginalOutfit;
 
@@ -592,13 +753,16 @@ export const useCharacterStore = create<CharacterStoreState>((set, get) => ({
     }
   },
   setActiveOnlineModel: (activeOnlineModelId) => {
-    writeActiveOnlineModelId(activeOnlineModelId);
+    const targetId = activeOnlineModelId || BLANK_WHITE_MODEL_ID;
+    const isInternetBase = isInternetBaseModelId(targetId);
+    writeActiveOnlineModelId(targetId);
     set({
-      activeOnlineModelId,
-      useExternalOriginalHair: true,
-      useExternalOriginalOutfit: true,
+      activeOnlineModelId: targetId,
+      useExternalOriginalHair: !isInternetBase,
+      useExternalOriginalOutfit: !isInternetBase,
       externalColorOverrides: { ...DEFAULT_EXTERNAL_COLOR_OVERRIDES },
-      ...(activeOnlineModelId ? { customModelUrl: null, customModelName: null } : {}),
+      customModelUrl: null,
+      customModelName: null,
     });
   },
   setUseExternalOriginalHair: (useExternalOriginalHair) => set({ useExternalOriginalHair }),
@@ -607,9 +771,22 @@ export const useCharacterStore = create<CharacterStoreState>((set, get) => ({
     set((state) => {
       const next = { ...state.externalColorOverrides };
       for (const k of keys) next[k] = false;
+      const isBlankInternet =
+        !state.customModelUrl && isInternetBaseModelId(state.activeOnlineModelId);
+      if (isBlankInternet && keys.includes('skin')) {
+        return {
+          externalColorOverrides: next,
+          config: { ...state.config, skinColor: '#ffffff' },
+        };
+      }
       return { externalColorOverrides: next };
     }),
   resetExternalToDefault: () => {
+    const state = get();
+    if (!state.customModelUrl && isInternetBaseModelId(state.activeOnlineModelId)) {
+      state.resetToBlankWhite();
+      return;
+    }
     const nextConfig: CharacterConfig = {
       ...DEFAULT_CHARACTER_CONFIG,
       eyeExpression: 'neutral',
@@ -639,10 +816,10 @@ export const useCharacterStore = create<CharacterStoreState>((set, get) => ({
   randomizeCharacter: () => {
     const gender = Math.random() > 0.5 ? 'male' : 'female';
     const preset = pick(BODY_PRESETS);
-    const baseModelId =
-      gender === 'female' ? 'valkyrie' : Math.random() > 0.5 ? 'shinobi' : 'ronin';
+    const baseModelId = 'blank';
     const posePool = POSES.filter((p) => p.id !== 'custom').map((p) => p.id);
     const pose = pick(posePool) as Exclude<PoseId, 'custom'>;
+    const realSkins = SKIN_COLORS.filter((s) => s.hex.toLowerCase() !== '#ffffff');
 
     const nextConfig: CharacterConfig = {
       ...DEFAULT_CHARACTER_CONFIG,
@@ -660,7 +837,7 @@ export const useCharacterStore = create<CharacterStoreState>((set, get) => ({
       neckLength: Number((0.92 + Math.random() * 0.14).toFixed(2)),
       headSize: Number((preset.headSize + (Math.random() - 0.5) * 0.06).toFixed(2)),
       eyeSize: Number((0.25 + Math.random() * 0.50).toFixed(2)),
-      skinColor: pick(SKIN_COLORS).hex,
+      skinColor: pick(realSkins.length > 0 ? realSkins : SKIN_COLORS).hex,
       eyeColor: pick(EYE_COLORS).hex,
 
       hairStyle: pick(HAIR_STYLES).id,
@@ -698,14 +875,18 @@ export const useCharacterStore = create<CharacterStoreState>((set, get) => ({
         headphones: Math.random() > 0.74,
         scarf: Math.random() > 0.7,
       },
+      enabledParts: { ...FULL_ENABLED_PARTS },
       pose,
       joints: { ...POSE_PRESETS[pose] },
     };
 
     const state = get();
-    const isExt = Boolean(state.activeOnlineModelId || state.customModelUrl);
+    const isCustomExternal = Boolean(
+      state.customModelUrl ||
+        (state.activeOnlineModelId && !isInternetBaseModelId(state.activeOnlineModelId)),
+    );
     queueAutoDraftSave(nextConfig, set, get);
-    if (isExt) {
+    if (isCustomExternal) {
       set({
         config: nextConfig,
         useExternalOriginalHair: Math.random() > 0.35,
@@ -723,33 +904,40 @@ export const useCharacterStore = create<CharacterStoreState>((set, get) => ({
       return;
     }
 
-    writeActiveOnlineModelId(null);
+    const targetId = isInternetBaseModelId(state.activeOnlineModelId)
+      ? state.activeOnlineModelId!
+      : BLANK_WHITE_MODEL_ID;
+    writeActiveOnlineModelId(targetId);
     set({
       customModelUrl: null,
       customModelName: null,
-      activeOnlineModelId: null,
+      activeOnlineModelId: targetId,
+      useExternalOriginalHair: false,
+      useExternalOriginalOutfit: false,
+      externalColorOverrides: {
+        skin: true,
+        eyes: true,
+        hair: true,
+        outfit: true,
+        pants: true,
+        shoes: true,
+        accent: true,
+      },
       config: nextConfig,
     });
   },
 
   resetCharacter: () => {
     const state = get();
-    if (state.activeOnlineModelId || state.customModelUrl) {
+    const isCustomExternal = Boolean(
+      state.customModelUrl ||
+        (state.activeOnlineModelId && !isInternetBaseModelId(state.activeOnlineModelId)),
+    );
+    if (isCustomExternal) {
       state.resetExternalToDefault();
       return;
     }
-    const nextConfig: CharacterConfig = {
-      ...DEFAULT_CHARACTER_CONFIG,
-      joints: { ...POSE_PRESETS.confident },
-    };
-    queueAutoDraftSave(nextConfig, set, get);
-    writeActiveOnlineModelId(null);
-    set({
-      customModelUrl: null,
-      customModelName: null,
-      activeOnlineModelId: null,
-      config: nextConfig,
-    });
+    state.resetToBlankWhite();
   },
 
   saveCharacter: (name, thumbnail) => {
@@ -791,11 +979,27 @@ export const useCharacterStore = create<CharacterStoreState>((set, get) => ({
     if (!found) return;
     const cleanConfig = sanitizeCharacterConfig(JSON.parse(JSON.stringify(found.config)));
     writeActiveDraft(cleanConfig);
-    writeActiveOnlineModelId(null);
+    const currentOnline = get().activeOnlineModelId;
+    const targetId = isInternetBaseModelId(currentOnline) ? currentOnline! : BLANK_WHITE_MODEL_ID;
+    writeActiveOnlineModelId(targetId);
+    const isWhiteSkin =
+      cleanConfig.skinColor.toLowerCase() === '#ffffff' ||
+      cleanConfig.skinColor.toLowerCase() === '#f8fafc';
     set({
       customModelUrl: null,
       customModelName: null,
-      activeOnlineModelId: null,
+      activeOnlineModelId: targetId,
+      useExternalOriginalHair: false,
+      useExternalOriginalOutfit: false,
+      externalColorOverrides: {
+        skin: !isWhiteSkin,
+        eyes: true,
+        hair: true,
+        outfit: true,
+        pants: true,
+        shoes: true,
+        accent: true,
+      },
       config: cleanConfig,
       lastNotice: `تم تحميل "${found.name}"`,
     });

@@ -26,7 +26,39 @@ export type CameraPresetId = 'full' | 'face' | 'back';
 
 export type EditorTabId = 'body' | 'hair' | 'face' | 'outfit' | 'accessories';
 
-export type AppPageId = 'studio' | 'play';
+export type AppPageId = 'studio' | 'play' | 'ai';
+
+export type BodyPartEditorId =
+  | 'base'
+  | 'head'
+  | 'eyes'
+  | 'nose'
+  | 'mouth'
+  | 'brows'
+  | 'ears'
+  | 'hair'
+  | 'neck'
+  | 'torso'
+  | 'hips'
+  | 'arms'
+  | 'legs'
+  | 'outfit'
+  | 'lower'
+  | 'accessories'
+  | 'pose'
+  | 'skin';
+
+export interface EnabledCharacterParts {
+  eyes: boolean;
+  nose: boolean;
+  mouth: boolean;
+  brows: boolean;
+  ears: boolean;
+  hair: boolean;
+  outfit: boolean;
+  pants: boolean;
+  shoes: boolean;
+}
 
 export type PlayKeyAction = 'forward' | 'backward' | 'left' | 'right' | 'jump' | 'sprint';
 
@@ -162,6 +194,8 @@ export interface CharacterConfig {
     headphones: boolean;
     scarf: boolean;
   };
+
+  enabledParts: EnabledCharacterParts;
 
   pose: PoseId;
   joints: JointPoseConfig;
