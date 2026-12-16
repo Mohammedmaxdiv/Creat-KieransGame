@@ -150,7 +150,113 @@ export const PANTS_STYLES: { id: PantsStyleId; label: string }[] = [
 
 export const SHOES_STYLES: { id: ShoesStyleId; label: string }[] = [
   { id: 'tall', label: 'جزمة طويلة' },
-  { id: 'low', label: 'حذاء قصير' },
+  { id: 'low', label: 'حذاء كلاسيكي قصير' },
+  { id: 'sneakers', label: 'حذاء رياضي' },
+  { id: 'combat', label: 'حذاء قتالي' },
+  { id: 'loafers', label: 'حذاء لوفر أنيق' },
+  { id: 'sandals', label: 'صندل تقليدي' },
+];
+
+export interface FullOutfitPreset {
+  id: string;
+  name: string;
+  subtitle: string;
+  outfitId: number;
+  pantsStyle: PantsStyleId;
+  shoesStyle: ShoesStyleId;
+  sleeveStyle: SleeveStyleId;
+  showHarness: boolean;
+  outfitColor: string;
+  outfitAccentColor: string;
+  pantsColor: string;
+  shoesColor: string;
+}
+
+export const FULL_OUTFIT_SETS: FullOutfitPreset[] = [
+  {
+    id: 'royal-duke',
+    name: 'طقم الدوق الملكي',
+    subtitle: 'معطف طويل + بنطال + جزمة طويلة',
+    outfitId: 5,
+    pantsStyle: 'slim',
+    shoesStyle: 'tall',
+    sleeveStyle: 'long',
+    showHarness: true,
+    outfitColor: '#172554',
+    outfitAccentColor: '#d4af37',
+    pantsColor: '#111c36',
+    shoesColor: '#12121a',
+  },
+  {
+    id: 'academy-uniform',
+    name: 'زي الأكاديمية',
+    subtitle: 'بليزر + ربطة عنق + تنورة + لوفر',
+    outfitId: 4,
+    pantsStyle: 'skirt',
+    shoesStyle: 'loafers',
+    sleeveStyle: 'long',
+    showHarness: false,
+    outfitColor: '#1e293b',
+    outfitAccentColor: '#f43f5e',
+    pantsColor: '#334155',
+    shoesColor: '#3b2416',
+  },
+  {
+    id: 'cyber-runner',
+    name: 'زي السايبر القتالي',
+    subtitle: 'سترة مستقبلية + كارجو + بوت قتالي',
+    outfitId: 2,
+    pantsStyle: 'cargo',
+    shoesStyle: 'combat',
+    sleeveStyle: 'long',
+    showHarness: true,
+    outfitColor: '#181822',
+    outfitAccentColor: '#38bdf8',
+    pantsColor: '#2e3240',
+    shoesColor: '#12121a',
+  },
+  {
+    id: 'royal-kimono',
+    name: 'كيمونو القصر',
+    subtitle: 'كيمونو + بنطال واسع + صندل',
+    outfitId: 3,
+    pantsStyle: 'relaxed',
+    shoesStyle: 'sandals',
+    sleeveStyle: 'long',
+    showHarness: false,
+    outfitColor: '#881337',
+    outfitAccentColor: '#d4af37',
+    pantsColor: '#181822',
+    shoesColor: '#4a3525',
+  },
+  {
+    id: 'street-hoodie',
+    name: 'إطلالة الشوارع',
+    subtitle: 'هودي + بنطال جينز + سنيكرز',
+    outfitId: 6,
+    pantsStyle: 'slim',
+    shoesStyle: 'sneakers',
+    sleeveStyle: 'long',
+    showHarness: false,
+    outfitColor: '#334155',
+    outfitAccentColor: '#f43f5e',
+    pantsColor: '#1e3a5f',
+    shoesColor: '#eceff4',
+  },
+  {
+    id: 'classic-shirt',
+    name: 'الإطلالة الكلاسيكية',
+    subtitle: 'قميص + شورت أنيق + حذاء قصير',
+    outfitId: 0,
+    pantsStyle: 'shorts',
+    shoesStyle: 'low',
+    sleeveStyle: 'rolled',
+    showHarness: false,
+    outfitColor: '#f4f6fa',
+    outfitAccentColor: '#d4af37',
+    pantsColor: '#181822',
+    shoesColor: '#3b2416',
+  },
 ];
 
 export const SLEEVE_STYLES: { id: SleeveStyleId; label: string }[] = [

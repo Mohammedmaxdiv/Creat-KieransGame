@@ -20,6 +20,8 @@ import { playInput } from '../utils/playInput';
 export interface Viewport3DHandle {
   captureThumbnail: () => string;
   exportModel: (format: 'glb' | 'vrm') => Promise<void>;
+  getScene?: () => THREE.Scene | null;
+  getExportRoot?: () => THREE.Group | null;
 }
 
 const isSoftwareWebGL = (): boolean => {
@@ -394,6 +396,8 @@ export const Viewport3D = forwardRef<Viewport3DHandle>((_, ref) => {
         isExportingRef.current = false;
       }
     },
+    getScene: () => bridgeRef.current?.scene ?? null,
+    getExportRoot: () => exportRootRef.current ?? null,
   }));
 
   return (

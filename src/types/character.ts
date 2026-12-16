@@ -14,7 +14,7 @@ export type BangsStyleId = 'parted' | 'curtain' | 'sideSweep' | 'wispy' | 'open'
 
 export type PantsStyleId = 'slim' | 'relaxed' | 'cargo' | 'shorts' | 'skirt';
 
-export type ShoesStyleId = 'tall' | 'low';
+export type ShoesStyleId = 'tall' | 'low' | 'sneakers' | 'combat' | 'loafers' | 'sandals';
 
 export type SleeveStyleId = 'auto' | 'long' | 'rolled' | 'sleeveless';
 

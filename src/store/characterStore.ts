@@ -287,7 +287,13 @@ export function sanitizeCharacterConfig(
     outfitId: Math.round(safeNum(raw.outfitId, 0, 0, 9)),
     outfitColor: safeHex(raw.outfitColor, DEFAULT_CHARACTER_CONFIG.outfitColor),
     outfitAccentColor: safeHex(raw.outfitAccentColor, DEFAULT_CHARACTER_CONFIG.outfitAccentColor),
+    pantsStyle: PANTS_STYLES.some((p) => p.id === raw.pantsStyle)
+      ? raw.pantsStyle!
+      : DEFAULT_CHARACTER_CONFIG.pantsStyle,
     pantsColor: safeHex(raw.pantsColor, DEFAULT_CHARACTER_CONFIG.pantsColor),
+    shoesStyle: SHOES_STYLES.some((s) => s.id === raw.shoesStyle)
+      ? raw.shoesStyle!
+      : DEFAULT_CHARACTER_CONFIG.shoesStyle,
     shoesColor: safeHex(raw.shoesColor, DEFAULT_CHARACTER_CONFIG.shoesColor),
     pose,
     joints: mergedJoints,
@@ -1039,3 +1045,8 @@ export const useCharacterStore = create<CharacterStoreState>((set, get) => ({
     });
   },
 }));
+
+if (typeof window !== 'undefined') {
+  (window as unknown as { __KARINS_STORE__?: typeof useCharacterStore }).__KARINS_STORE__ = useCharacterStore;
+}
+

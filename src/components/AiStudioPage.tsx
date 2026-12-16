@@ -20,7 +20,7 @@ import { notifyDownload } from '../utils/fileDownloader';
 import { BangsStyleId, CharacterConfig, PantsStyleId, ShoesStyleId, SleeveStyleId } from '../types/character';
 
 const VALID_PANTS: readonly PantsStyleId[] = ['slim', 'relaxed', 'cargo', 'skirt', 'shorts'];
-const VALID_SHOES: readonly ShoesStyleId[] = ['tall', 'low'];
+const VALID_SHOES: readonly ShoesStyleId[] = ['tall', 'low', 'sneakers', 'combat', 'loafers', 'sandals'];
 
 function safeHexColor(val: unknown, fallback: string): string {
   if (typeof val !== 'string') return fallback;
@@ -230,7 +230,9 @@ export const AiStudioPage: React.FC = () => {
   }, [providerPriority]);
 
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    if (messages.length > 1 || isSending) {
+      messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    }
   }, [messages, isSending]);
 
   const applyOutfitSpec = (outfit: OutfitSpec, titleOverride?: string) => {
@@ -406,7 +408,7 @@ export const AiStudioPage: React.FC = () => {
   return (
     <div dir="rtl" className="w-full h-full flex flex-col bg-[#0a0b12] text-white overflow-hidden">
       {/* Top Bar of the AI Screen */}
-      <div className="shrink-0 px-3 sm:px-5 py-2.5 border-b border-[#d4af37]/25 bg-[#121320] flex items-center justify-between gap-2 flex-wrap">
+      <div className="shrink-0 px-3 sm:px-5 py-1.5 sm:py-2.5 border-b border-[#d4af37]/25 bg-[#121320] flex items-center justify-between gap-2 flex-wrap">
         <div className="flex items-center gap-2.5 min-w-0">
           <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-[#d4af37] to-purple-600 flex items-center justify-center text-[#09090e] shrink-0">
             <Sparkles className="w-5 h-5" />

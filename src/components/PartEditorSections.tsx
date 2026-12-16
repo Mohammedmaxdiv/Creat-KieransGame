@@ -32,6 +32,7 @@ import {
   EYE_COLORS,
   EYE_EXPRESSIONS,
   FACE_SHAPES,
+  FULL_OUTFIT_SETS,
   HAIR_COLORS,
   HAIR_STYLES,
   MOUTH_EXPRESSIONS,
@@ -44,6 +45,13 @@ import {
   SKIN_COLORS,
   SLEEVE_STYLES,
 } from '../data/catalogs';
+import {
+  getFullOutfitPreview,
+  getHairPreview,
+  getOutfitTopPreview,
+  getPantsPreview,
+  getShoesPreview,
+} from '../utils/previewThumbnails';
 import { useCharacterStore } from '../store/characterStore';
 import {
   BodyPartEditorId,
@@ -334,7 +342,7 @@ export const BlankModelDownloaderBlock: React.FC = () => {
                   <p className="text-[10px] text-slate-300 mt-0.5 leading-relaxed">
                     {preset.subtitle}
                   </p>
-                  <div className="text-[10px] text-[#f3d778] font-mono mt-1">
+                  <div className="text-[10px] text-[#f3d778] font-medium mt-1">
                     {preset.format} ·{' '}
                     {cached
                       ? `${(cached.sizeBytes / (1024 * 1024)).toFixed(1)} MB · محفوظ`
@@ -961,7 +969,7 @@ export const PartEditorContent: React.FC<PartEditorContentProps> = ({ partId }) 
 
           <section className="space-y-2">
             <h3 className="text-xs font-semibold text-[#f3d778]">تسريحة الشعر</h3>
-            <div className="space-y-1.5">
+            <div className="grid grid-cols-2 gap-1.5">
               {HAIR_STYLES.map((style) => {
                 const selected =
                   (isExternalModelActive ? !useExternalOriginalHair : config.enabledParts.hair) &&
@@ -978,14 +986,21 @@ export const PartEditorContent: React.FC<PartEditorContentProps> = ({ partId }) 
                       }
                       setConfig({ hairStyle: style.id });
                     }}
-                    className={`w-full min-h-[42px] rounded-xl border px-3 py-1.5 text-right cursor-pointer ${
+                    className={`rounded-xl border p-1.5 text-right flex items-center gap-2 cursor-pointer transition-colors ${
                       selected
                         ? 'border-[#d4af37] bg-[#d4af37]/15 text-white'
-                        : 'border-white/10 bg-[#151520] text-slate-300'
+                        : 'border-white/10 bg-[#151520] text-slate-300 hover:border-white/25'
                     }`}
                   >
-                    <div className="text-xs font-semibold">{style.name}</div>
-                    <div className="text-[10px] text-slate-400">{style.tag}</div>
+                    <img
+                      src={getHairPreview(style.id, config.hairColor)}
+                      alt={style.name}
+                      className="w-11 h-11 rounded-lg border border-white/10 bg-[#0d0d16] shrink-0 object-cover"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="text-[11px] font-bold leading-tight truncate">{style.name}</div>
+                      <div className="text-[9.5px] text-slate-400 truncate mt-0.5">{style.tag}</div>
+                    </div>
                   </button>
                 );
               })}
@@ -1187,6 +1202,62 @@ export const PartEditorContent: React.FC<PartEditorContentProps> = ({ partId }) 
           )}
 
           <section className="space-y-2">
+            <div className="flex items-center justify-between">
+              <h3 className="text-xs font-semibold text-[#f3d778]">أطقم ملابس كاملة منسقة</h3>
+              <span className="text-[10px] font-medium text-slate-400">طقم كامل بضغطة زر</span>
+            </div>
+            <div className="grid grid-cols-2 gap-1.5">
+              {FULL_OUTFIT_SETS.map((preset) => {
+                const active =
+                  (isExternalModelActive ? !useExternalOriginalOutfit : config.enabledParts.outfit) &&
+                  config.outfitId === preset.outfitId &&
+                  config.pantsStyle === preset.pantsStyle &&
+                  config.shoesStyle === preset.shoesStyle &&
+                  config.outfitColor.toLowerCase() === preset.outfitColor.toLowerCase();
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() => {
+                      if (isExternalModelActive) {
+                        setUseExternalOriginalOutfit(false);
+                      } else {
+                        setEnabledParts({ outfit: true, pants: true, shoes: true });
+                      }
+                      setConfig({
+                        outfitId: preset.outfitId,
+                        outfitColor: preset.outfitColor,
+                        outfitAccentColor: preset.outfitAccentColor,
+                        pantsStyle: preset.pantsStyle,
+                        pantsColor: preset.pantsColor,
+                        shoesStyle: preset.shoesStyle,
+                        shoesColor: preset.shoesColor,
+                        sleeveStyle: preset.sleeveStyle,
+                        showHarness: preset.showHarness,
+                      });
+                    }}
+                    className={`rounded-xl border p-1.5 text-right flex items-center gap-2 cursor-pointer transition-colors ${
+                      active
+                        ? 'border-[#d4af37] bg-[#d4af37]/15 text-white'
+                        : 'border-white/10 bg-[#151520] text-slate-300 hover:border-white/25'
+                    }`}
+                  >
+                    <img
+                      src={getFullOutfitPreview(preset)}
+                      alt={preset.name}
+                      className="w-11 h-12 rounded-lg border border-white/10 bg-[#0d0d16] shrink-0 object-cover"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="text-[11px] font-bold leading-tight truncate">{preset.name}</div>
+                      <div className="text-[9.5px] text-slate-400 truncate mt-0.5">{preset.subtitle}</div>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+
+          <section className="space-y-2">
             <h3 className="text-xs font-semibold text-[#f3d778]">تصميم الزي العلوي</h3>
             <div className="grid grid-cols-2 gap-1.5">
               {OUTFITS.map((outfit) => {
@@ -1198,17 +1269,28 @@ export const PartEditorContent: React.FC<PartEditorContentProps> = ({ partId }) 
                     key={outfit.id}
                     type="button"
                     onClick={() => {
-                      if (!isExternalModelActive && !config.enabledParts.outfit) {
+                      if (isExternalModelActive) {
+                        setUseExternalOriginalOutfit(false);
+                      } else if (!config.enabledParts.outfit) {
                         setEnabledParts({ outfit: true });
                       }
                       setConfig({ outfitId: outfit.id });
                     }}
-                    className={`min-h-[46px] rounded-xl border px-2.5 py-1.5 text-right cursor-pointer ${
-                      selected ? 'border-[#d4af37] bg-[#d4af37]/15 text-white' : 'border-white/10 bg-[#151520] text-slate-300'
+                    className={`rounded-xl border p-1.5 text-right flex items-center gap-2 cursor-pointer transition-colors ${
+                      selected
+                        ? 'border-[#d4af37] bg-[#d4af37]/15 text-white'
+                        : 'border-white/10 bg-[#151520] text-slate-300 hover:border-white/25'
                     }`}
                   >
-                    <div className="text-[11px] font-semibold">{outfit.name}</div>
-                    <div className="text-[10px] text-slate-400">{outfit.category}</div>
+                    <img
+                      src={getOutfitTopPreview(outfit.id, config.outfitColor, config.outfitAccentColor)}
+                      alt={outfit.name}
+                      className="w-10 h-11 rounded-lg border border-white/10 bg-[#0d0d16] shrink-0 object-cover"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="text-[11px] font-semibold leading-tight truncate">{outfit.name}</div>
+                      <div className="text-[9.5px] text-slate-400 truncate mt-0.5">{outfit.category}</div>
+                    </div>
                   </button>
                 );
               })}
@@ -1349,18 +1431,25 @@ export const PartEditorContent: React.FC<PartEditorContentProps> = ({ partId }) 
                   key={p.id}
                   type="button"
                   onClick={() => {
-                    if (!isExternalModelActive && !config.enabledParts.pants) {
+                    if (isExternalModelActive) {
+                      setUseExternalOriginalOutfit(false);
+                    } else if (!config.enabledParts.pants) {
                       setEnabledParts({ pants: true });
                     }
                     setConfig({ pantsStyle: p.id });
                   }}
-                  className={`min-h-[38px] rounded-lg border px-1.5 text-[11px] font-medium cursor-pointer ${
+                  className={`rounded-lg border p-1.5 text-right flex items-center gap-2 text-[11px] font-medium cursor-pointer ${
                     config.pantsStyle === p.id
-                      ? 'border-[#d4af37] bg-[#d4af37] text-[#09090e] font-bold'
+                      ? 'border-[#d4af37] bg-[#d4af37]/20 text-[#f3d778] font-bold'
                       : 'border-white/10 bg-[#101018] text-slate-300'
                   }`}
                 >
-                  {p.label}
+                  <img
+                    src={getPantsPreview(p.id, config.pantsColor, config.outfitAccentColor)}
+                    alt={p.label}
+                    className="w-8 h-9 rounded border border-white/10 bg-[#0d0d16] shrink-0 object-cover"
+                  />
+                  <span className="truncate">{p.label}</span>
                 </button>
               ))}
             </div>
@@ -1407,18 +1496,25 @@ export const PartEditorContent: React.FC<PartEditorContentProps> = ({ partId }) 
                   key={s.id}
                   type="button"
                   onClick={() => {
-                    if (!isExternalModelActive && !config.enabledParts.shoes) {
+                    if (isExternalModelActive) {
+                      setUseExternalOriginalOutfit(false);
+                    } else if (!config.enabledParts.shoes) {
                       setEnabledParts({ shoes: true });
                     }
                     setConfig({ shoesStyle: s.id });
                   }}
-                  className={`min-h-[38px] rounded-lg border text-xs font-medium cursor-pointer ${
+                  className={`rounded-lg border p-1.5 text-right flex items-center gap-2 text-[11px] font-medium cursor-pointer ${
                     config.shoesStyle === s.id
                       ? 'border-[#d4af37] bg-[#d4af37]/20 text-[#f3d778] font-bold'
                       : 'border-white/10 bg-[#101018] text-slate-300'
                   }`}
                 >
-                  {s.label}
+                  <img
+                    src={getShoesPreview(s.id, config.shoesColor, config.outfitAccentColor)}
+                    alt={s.label}
+                    className="w-8 h-8 rounded border border-white/10 bg-[#0d0d16] shrink-0 object-cover"
+                  />
+                  <span className="truncate">{s.label}</span>
                 </button>
               ))}
             </div>

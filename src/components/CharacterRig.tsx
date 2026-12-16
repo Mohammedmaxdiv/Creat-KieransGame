@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
-import { GLTF, GLTFLoader } from 'three-stdlib';
+import { GLTF, GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { VRM, VRMHumanBoneName, VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm';
 import { BASE_MODELS, BODY_PRESETS, DEFAULT_JOINTS } from '../data/catalogs';
 import { useCharacterStore } from '../store/characterStore';
@@ -29,6 +29,7 @@ import {
   createBindAlignedBoneMount,
   ExternalVrmContext,
   resolveHumanoidOrExternalBone,
+  syncExternalContextMetrics,
 } from '../three/externalVrmCustomizer';
 
 interface CharacterRigProps {
@@ -51,6 +52,7 @@ const CUSTOM_ATTACHMENT_NAMES = new Set([
   'CustomOutfitLThigh',
   'CustomOutfitRThigh',
   'CustomOutfitExtLeg',
+  'CustomOutfitExtPelvis',
   'CustomHeadAccessories',
   'CustomNeckAccessories',
 ]);
@@ -421,6 +423,9 @@ export const CharacterRig: React.FC<CharacterRigProps> = ({
           obj.receiveShadow = true;
           if (isExternalModel) {
             obj.frustumCulled = false;
+            if (obj.morphTargetInfluences && obj.morphTargetInfluences.length > 0) {
+              obj.morphTargetInfluences.fill(0);
+            }
           }
         }
       });
@@ -885,6 +890,7 @@ export const CharacterRig: React.FC<CharacterRigProps> = ({
 
     if (isExternalActive && externalCtxRef.current) {
       const ctx = externalCtxRef.current;
+      syncExternalContextMetrics(ctx);
       applyExternalVrmHairVisibility(
         ctx,
         ctx.hasOriginalHair && useExternalOriginalHair,
@@ -907,7 +913,7 @@ export const CharacterRig: React.FC<CharacterRigProps> = ({
         showFlyaways: config.showFlyaways,
       });
 
-      const hf = ctx.headAnchor.headScaleFactor;
+      const hv = ctx.headAnchor.headScaleVec;
       const rawHeadSnap = ctx.rawBones.head;
       if (rawHeadSnap) {
         const mount = createBindAlignedBoneMount(
@@ -915,13 +921,13 @@ export const CharacterRig: React.FC<CharacterRigProps> = ({
           ctx.headAnchor.skullCenterWorld.clone().sub(rawHeadSnap.worldBindPos),
         );
         mount.name = 'CustomHairGroup';
-        hairGroup.scale.setScalar(hf);
-        hairGroup.position.set(0, -0.115 * hf, 0);
+        hairGroup.scale.copy(hv);
+        hairGroup.position.set(0, -0.115 * hv.y, 0);
         mount.add(hairGroup);
         rawHeadSnap.node.add(mount);
       } else {
-        hairGroup.scale.setScalar(hf);
-        hairGroup.position.set(0, -0.115 * hf, 0);
+        hairGroup.scale.copy(hv);
+        hairGroup.position.set(0, -0.115 * hv.y, 0);
         normHead.add(hairGroup);
       }
       return;
@@ -965,6 +971,10 @@ export const CharacterRig: React.FC<CharacterRigProps> = ({
     config.showFlyaways,
     config.headWidth,
     config.headHeight,
+    config.gender,
+    config.weight,
+    config.bodyPreset,
+    config.height,
   ]);
 
   // Attach zero-clipping modular Outfit, Sleeves, Harness, Cargo pockets & Skirt
@@ -1009,6 +1019,7 @@ export const CharacterRig: React.FC<CharacterRigProps> = ({
           'CustomOutfitLThigh',
           'CustomOutfitRThigh',
           'CustomOutfitExtLeg',
+          'CustomOutfitExtPelvis',
         ]) {
           clearGroupChildren(node, tag);
         }
@@ -1027,6 +1038,7 @@ export const CharacterRig: React.FC<CharacterRigProps> = ({
       ) {
         return;
       }
+      syncExternalContextMetrics(ctx);
       const m = ctx.bodyMetrics;
       const rb = ctx.rawBones;
 
@@ -1049,6 +1061,17 @@ export const CharacterRig: React.FC<CharacterRigProps> = ({
           waistWidth: 1,
           hipsWidth: 1,
           limbThickness: 1,
+          externalMetrics: {
+            torsoSlices: m.torsoSlices,
+            shoulderSlices: m.shoulderSlices,
+            hipsPos: m.hipsPos,
+            spinePos: m.spinePos,
+            chestPos: m.chestPos,
+            neckPos: m.neckPos,
+            leftShoulderPos: rb.leftUpperArm?.worldBindPos,
+            rightShoulderPos: rb.rightUpperArm?.worldBindPos,
+            limbs: m.limbs,
+          },
         },
       });
 
@@ -1066,26 +1089,15 @@ export const CharacterRig: React.FC<CharacterRigProps> = ({
       if (rb.spine) {
         const mount = createBindAlignedBoneMount(rb.spine);
         mount.name = 'CustomOutfitSpine';
-        mount.scale.set(
-          mount.scale.x * m.hipScale,
-          mount.scale.y * m.torsoScale,
-          mount.scale.z * m.hipScale,
-        );
         mount.add(outfit.spine);
         rb.spine.node.add(mount);
       }
 
       const chestSnap = rb.chest || rb.spine;
       if (chestSnap) {
-        const neckY = rb.neck?.worldBindPos.y ?? chestSnap.worldBindPos.y + 0.2;
-        const yOff = neckY - chestSnap.worldBindPos.y - 0.165 * m.torsoScale;
-        const mount = createBindAlignedBoneMount(chestSnap, new THREE.Vector3(0, yOff, 0));
+        const worldOff = m.chestPos.clone().sub(chestSnap.worldBindPos);
+        const mount = createBindAlignedBoneMount(chestSnap, worldOff);
         mount.name = 'CustomOutfitChest';
-        mount.scale.set(
-          mount.scale.x * m.shoulderScale,
-          mount.scale.y * m.torsoScale,
-          mount.scale.z * m.shoulderScale,
-        );
         mount.add(outfit.chest);
         chestSnap.node.add(mount);
       }
@@ -1093,98 +1105,95 @@ export const CharacterRig: React.FC<CharacterRigProps> = ({
       if (rb.hips) {
         const mount = createBindAlignedBoneMount(rb.hips);
         mount.name = 'CustomOutfitHips';
-        mount.scale.set(
-          mount.scale.x * m.hipScale,
-          mount.scale.y * m.torsoScale,
-          mount.scale.z * m.hipScale,
-        );
         mount.add(outfit.hips);
+        mount.add(lower.hipsPelvisPants);
         rb.hips.node.add(mount);
       }
 
-      const attachAlignedSleeve = (
+      const attachAlignedSegment = (
         startSnap: typeof rb.leftUpperArm,
         endSnap: typeof rb.leftLowerArm,
-        fallbackDirX: number,
+        fallbackDir: THREE.Vector3,
         tag: string,
-        sleeveGroup: THREE.Group,
-        refLen: number,
+        children: THREE.Object3D[],
       ) => {
         if (!startSnap) return;
         const mount = createBindAlignedBoneMount(startSnap);
         mount.name = tag;
         const dirWorld = endSnap
           ? endSnap.worldBindPos.clone().sub(startSnap.worldBindPos)
-          : new THREE.Vector3(fallbackDirX, 0, 0);
-        const segLen = Math.max(0.14, dirWorld.length());
+          : fallbackDir.clone();
+        if (dirWorld.lengthSq() < 1e-6) {
+          dirWorld.copy(fallbackDir);
+        }
         dirWorld.normalize();
         const pivot = new THREE.Group();
         pivot.quaternion.setFromUnitVectors(new THREE.Vector3(0, -1, 0), dirWorld);
-        pivot.scale.set(1, segLen / refLen, 1);
-        pivot.add(sleeveGroup);
+        for (const child of children) {
+          pivot.add(child);
+        }
         mount.add(pivot);
         startSnap.node.add(mount);
       };
 
-      attachAlignedSleeve(
+      attachAlignedSegment(
         rb.leftUpperArm,
         rb.leftLowerArm,
-        1,
+        new THREE.Vector3(1, -0.35, 0),
         'CustomOutfitLArm',
-        outfit.leftArm,
-        0.255,
+        [outfit.leftArm],
       );
-      attachAlignedSleeve(
+      attachAlignedSegment(
         rb.leftLowerArm,
         rb.leftHand,
-        1,
+        new THREE.Vector3(1, -0.35, 0),
         'CustomOutfitLForearm',
-        outfit.leftForearm,
-        0.225,
+        [outfit.leftForearm],
       );
-      attachAlignedSleeve(
+      attachAlignedSegment(
         rb.rightUpperArm,
         rb.rightLowerArm,
-        -1,
+        new THREE.Vector3(-1, -0.35, 0),
         'CustomOutfitRArm',
-        outfit.rightArm,
-        0.255,
+        [outfit.rightArm],
       );
-      attachAlignedSleeve(
+      attachAlignedSegment(
         rb.rightLowerArm,
         rb.rightHand,
-        -1,
+        new THREE.Vector3(-1, -0.35, 0),
         'CustomOutfitRForearm',
-        outfit.rightForearm,
-        0.225,
+        [outfit.rightForearm],
       );
 
-      if (rb.leftUpperLeg) {
-        const mount = createBindAlignedBoneMount(rb.leftUpperLeg);
-        mount.name = 'CustomOutfitLThigh';
-        mount.add(outfit.leftThigh);
-        mount.add(lower.leftThighPants);
-        rb.leftUpperLeg.node.add(mount);
-      }
-      if (rb.rightUpperLeg) {
-        const mount = createBindAlignedBoneMount(rb.rightUpperLeg);
-        mount.name = 'CustomOutfitRThigh';
-        mount.add(outfit.rightThigh);
-        mount.add(lower.rightThighPants);
-        rb.rightUpperLeg.node.add(mount);
-      }
-      if (rb.leftLowerLeg) {
-        const mount = createBindAlignedBoneMount(rb.leftLowerLeg);
-        mount.name = 'CustomOutfitExtLeg';
-        mount.add(lower.leftShinPants);
-        rb.leftLowerLeg.node.add(mount);
-      }
-      if (rb.rightLowerLeg) {
-        const mount = createBindAlignedBoneMount(rb.rightLowerLeg);
-        mount.name = 'CustomOutfitExtLeg';
-        mount.add(lower.rightShinPants);
-        rb.rightLowerLeg.node.add(mount);
-      }
+      attachAlignedSegment(
+        rb.leftUpperLeg,
+        rb.leftLowerLeg,
+        new THREE.Vector3(0, -1, 0),
+        'CustomOutfitLThigh',
+        [outfit.leftThigh, lower.leftThighPants],
+      );
+      attachAlignedSegment(
+        rb.rightUpperLeg,
+        rb.rightLowerLeg,
+        new THREE.Vector3(0, -1, 0),
+        'CustomOutfitRThigh',
+        [outfit.rightThigh, lower.rightThighPants],
+      );
+      attachAlignedSegment(
+        rb.leftLowerLeg,
+        rb.leftFoot,
+        new THREE.Vector3(0, -1, 0),
+        'CustomOutfitExtLeg',
+        [lower.leftShinPants],
+      );
+      attachAlignedSegment(
+        rb.rightLowerLeg,
+        rb.rightFoot,
+        new THREE.Vector3(0, -1, 0),
+        'CustomOutfitExtLeg',
+        [lower.rightShinPants],
+      );
+
       if (rb.leftFoot) {
         const mount = createBindAlignedBoneMount(rb.leftFoot);
         mount.name = 'CustomOutfitExtLeg';
@@ -1258,6 +1267,7 @@ export const CharacterRig: React.FC<CharacterRigProps> = ({
     config.waistWidth,
     config.hipsWidth,
     config.limbThickness,
+    config.height,
   ]);
 
   // Attach Accessories (glasses, hat, headphones, scarf) on both built-in & external VRMs
@@ -1276,41 +1286,50 @@ export const CharacterRig: React.FC<CharacterRigProps> = ({
     clearGroupChildren(extRawHead, 'CustomHeadAccessories');
     clearGroupChildren(extRawNeck, 'CustomNeckAccessories');
 
+    const extCtx = externalCtxRef.current;
+    if (isExternalActive && extCtx) {
+      syncExternalContextMetrics(extCtx);
+    }
+    const extNeckYRel =
+      isExternalActive && extCtx
+        ? extCtx.rawBones.neck
+          ? 0.008
+          : extCtx.bodyMetrics.neckPos.y - extCtx.bodyMetrics.chestPos.y
+        : 0.168;
+
     const { headAccessories, neckAccessories } = buildAccessoryGroups(
       config.accessories,
       config.outfitAccentColor,
+      extNeckYRel,
     );
 
-    if (isExternalActive && externalCtxRef.current) {
-      const ctx = externalCtxRef.current;
-      const hf = ctx.headAnchor.headScaleFactor;
-      const rawHeadSnap = ctx.rawBones.head;
+    if (isExternalActive && extCtx) {
+      const hv = extCtx.headAnchor.headScaleVec;
+      const rawHeadSnap = extCtx.rawBones.head;
 
       if (rawHeadSnap) {
         const headMount = createBindAlignedBoneMount(
           rawHeadSnap,
-          ctx.headAnchor.skullCenterWorld.clone().sub(rawHeadSnap.worldBindPos),
+          extCtx.headAnchor.skullCenterWorld.clone().sub(rawHeadSnap.worldBindPos),
         );
         headMount.name = 'CustomHeadAccessories';
-        headAccessories.scale.setScalar(hf);
-        headAccessories.position.set(0, -0.115 * hf, 0);
+        headAccessories.scale.copy(hv);
+        headAccessories.position.set(0, -0.115 * hv.y, 0);
         headMount.add(headAccessories);
         rawHeadSnap.node.add(headMount);
       } else {
-        headAccessories.scale.setScalar(hf);
-        headAccessories.position.set(0, -0.115 * hf, 0);
+        headAccessories.scale.copy(hv);
+        headAccessories.position.set(0, -0.115 * hv.y, 0);
         normHead.add(headAccessories);
       }
 
-      const rawNeckSnap = ctx.rawBones.neck || ctx.rawBones.chest;
+      const rawNeckSnap = extCtx.rawBones.neck || extCtx.rawBones.chest;
       if (rawNeckSnap) {
-        const yOff = ctx.rawBones.neck ? -0.165 * ctx.bodyMetrics.shoulderScale : 0.02;
-        const neckMount = createBindAlignedBoneMount(
-          rawNeckSnap,
-          new THREE.Vector3(0, yOff, 0),
-        );
+        const worldOff = extCtx.rawBones.neck
+          ? new THREE.Vector3(0, 0, 0)
+          : extCtx.bodyMetrics.chestPos.clone().sub(rawNeckSnap.worldBindPos);
+        const neckMount = createBindAlignedBoneMount(rawNeckSnap, worldOff);
         neckMount.name = 'CustomNeckAccessories';
-        neckAccessories.scale.setScalar(ctx.bodyMetrics.shoulderScale);
         neckMount.add(neckAccessories);
         rawNeckSnap.node.add(neckMount);
       }
@@ -1335,6 +1354,10 @@ export const CharacterRig: React.FC<CharacterRigProps> = ({
     config.headWidth,
     config.headHeight,
     config.neckThickness,
+    config.gender,
+    config.weight,
+    config.bodyPreset,
+    config.height,
   ]);
 
   // Full 29-DOF smooth real-time bone articulation, breathing, wave motion, and blinking

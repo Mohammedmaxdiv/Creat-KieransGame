@@ -112,6 +112,14 @@ export default function App() {
     }
   };
 
+  useEffect(() => {
+    (window as unknown as { __KARINS__?: unknown }).__KARINS__ = {
+      store: useCharacterStore,
+      viewportRef,
+      handleExport,
+    };
+  });
+
   return (
     <div dir="rtl" className="karins-app-shell bg-[#09090e] text-[#f8fafc] select-none">
       {/* Top Studio Header */}
@@ -120,8 +128,8 @@ export default function App() {
           <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-gradient-to-br from-[#f3d778] to-[#b48a1e] flex items-center justify-center text-[#09090e] font-black text-sm sm:text-base shadow-md shrink-0">
             K
           </div>
-          <h1 className="hidden sm:block text-sm sm:text-base font-extrabold tracking-tight text-white whitespace-nowrap truncate">
-            KARINS <span className="hidden md:inline text-[#f3d778] font-semibold">- مصمم الشخصيات</span>
+          <h1 className="hidden lg:block text-sm sm:text-base font-extrabold tracking-tight text-white whitespace-nowrap truncate">
+            KARINS <span className="hidden xl:inline text-[#f3d778] font-semibold">- مصمم الشخصيات</span>
           </h1>
         </div>
 
@@ -162,8 +170,8 @@ export default function App() {
             }`}
           >
             <Sparkles className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">الذكاء الاصطناعي</span>
-            <span className="sm:hidden">AI</span>
+            <span className="hidden lg:inline">الذكاء الاصطناعي</span>
+            <span className="lg:hidden">AI</span>
           </button>
         </nav>
 
@@ -173,7 +181,7 @@ export default function App() {
             type="button"
             onClick={randomizeCharacter}
             title="توليد شخصية عشوائية"
-            className="hidden sm:inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-[#d4af37]/35 bg-[#181824] px-3 py-1.5 text-xs font-semibold text-[#f3d778] hover:bg-[#d4af37]/15 transition-colors whitespace-nowrap cursor-pointer"
+            className="hidden lg:inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-[#d4af37]/35 bg-[#181824] px-3 py-1.5 text-xs font-semibold text-[#f3d778] hover:bg-[#d4af37]/15 transition-colors whitespace-nowrap cursor-pointer"
           >
             <Shuffle className="w-4 h-4" />
             <span>عشوائي</span>
@@ -200,8 +208,8 @@ export default function App() {
               className="min-h-[34px] min-w-[34px] sm:min-h-[38px] sm:min-w-[38px] inline-flex items-center justify-center gap-1.5 rounded-xl border border-white/15 bg-[#181824] px-2 sm:px-3 py-1.5 text-xs font-semibold text-white hover:border-[#d4af37]/60 transition-colors whitespace-nowrap cursor-pointer disabled:opacity-40"
             >
               <Download className="w-4 h-4 text-[#f3d778]" />
-              <span className="hidden lg:inline">{exporting ? 'جاري التصدير...' : 'تصدير VRM / GLB'}</span>
-              <span className="hidden sm:inline lg:hidden">تصدير</span>
+              <span className="hidden xl:inline">{exporting ? 'جاري التصدير...' : 'تصدير VRM / GLB'}</span>
+              <span className="hidden sm:inline xl:hidden">تصدير</span>
             </button>
 
             {exportMenuOpen && (
@@ -231,7 +239,7 @@ export default function App() {
             className="min-h-[34px] min-w-[34px] sm:min-h-[38px] sm:min-w-[38px] inline-flex items-center justify-center gap-1 rounded-xl border border-white/15 bg-[#181824] px-2 sm:px-3 py-1.5 text-xs font-medium text-slate-200 hover:border-white/30 transition-colors whitespace-nowrap cursor-pointer"
           >
             <FolderHeart className="w-4 h-4 text-[#f3d778]" />
-            <span className="hidden md:inline">شخصياتي</span>
+            <span className="hidden lg:inline">شخصياتي</span>
             <span className="font-mono text-[11px] tabular-nums text-[#f3d778]">({designedCount})</span>
           </button>
 
@@ -239,7 +247,7 @@ export default function App() {
             type="button"
             title="سلايدرات دقيقة (Leva)"
             onClick={() => setShowLeva(!showLeva)}
-            className={`min-h-[38px] min-w-[38px] hidden md:inline-flex items-center justify-center rounded-xl border px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+            className={`min-h-[38px] min-w-[38px] hidden lg:inline-flex items-center justify-center rounded-xl border px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
               showLeva
                 ? 'border-[#d4af37] bg-[#d4af37]/15 text-[#f3d778]'
                 : 'border-white/15 bg-[#181824] text-slate-300 hover:text-white'
@@ -252,7 +260,7 @@ export default function App() {
             type="button"
             title="مجسم أبيض جديد"
             onClick={resetCharacter}
-            className="hidden sm:inline-flex min-h-[38px] min-w-[38px] items-center justify-center rounded-xl border border-white/15 bg-[#181824] px-2.5 py-1.5 text-slate-300 hover:text-white transition-colors cursor-pointer"
+            className="hidden lg:inline-flex min-h-[38px] min-w-[38px] items-center justify-center rounded-xl border border-white/15 bg-[#181824] px-2.5 py-1.5 text-slate-300 hover:text-white transition-colors cursor-pointer"
           >
             <RotateCcw className="w-4 h-4" />
           </button>
