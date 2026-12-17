@@ -1,4 +1,4 @@
-import type { FullOutfitPreset } from '../data/catalogs';
+import type { CharacterPreset, FullOutfitPreset } from '../data/catalogs';
 import type { PantsStyleId, ShoesStyleId } from '../types/character';
 
 function svgDataUri(inner: string, bg = '#0f1019'): string {
@@ -61,9 +61,13 @@ export function getOutfitTopPreview(outfitId: number, main = '#3b82f6', accent =
       return svgDataUri(`<path d="M23 21l11-6h12l11 6 8 20-9 3-5-13v32H29V31l-5 13-9-3z" fill="${m}"/><rect x="19" y="18" width="11" height="4" rx="1.5" fill="${a}"/><rect x="50" y="18" width="11" height="4" rx="1.5" fill="${a}"/><rect x="29" y="46" width="22" height="3" fill="${a}"/>`);
     case 8: // Star cape
       return svgDataUri(`<path d="M16 24l16-8h16l16 8 6 44H10z" fill="${m}" opacity="0.88"/><path d="M28 22l12-6 12 6v36H28z" fill="#181822"/><circle cx="40" cy="24" r="3.5" fill="${a}"/>`);
-    case 9:
-    default: // Athletic top
+    case 9: // Athletic top
       return svgDataUri(`<path d="M23 21l11-5h12l11 5 7 18-9 3-4-11v33H29V31l-4 11-9-3z" fill="${m}"/><circle cx="48" cy="29" r="3" fill="none" stroke="${a}" stroke-width="2"/>`);
+    case 10: // Silver Knight Armor
+      return svgDataUri(`<path d="M22 22l11-6h14l11 6 8 18-9 3-4-12v35H27V31l-4 12-9-3z" fill="${m}" stroke="#94a3b8" stroke-width="1.2"/><path d="M44 14c8-2 15 3 16 12-5 3-10 3-14 0z" fill="#373c46"/><path d="M18 19c4-4 10-3 12 3l-9 5z" fill="#cbd5e1"/><polygon points="40,22 42,27 47,27 43,30 44,35 40,32 36,35 37,30 33,27 38,27" fill="${a}"/><line x1="30" y1="20" x2="50" y2="44" stroke="#475569" stroke-width="2.2"/>`);
+    case 11: // Trickster Court Suit
+    default:
+      return svgDataUri(`<path d="M23 23l11-6h12l11 6 8 18-9 3-4-12v34H28V32l-4 12-9-3z" fill="#181822"/><rect x="33" y="13" width="14" height="3.5" rx="1.5" fill="#09090e"/><polygon points="24,22 30,30 36,22" fill="${m}"/><polygon points="36,22 40,31 44,22" fill="${a}"/><polygon points="44,22 50,30 56,22" fill="${m}"/>`);
   }
 }
 
@@ -123,5 +127,32 @@ export function getFullOutfitPreview(preset: FullOutfitPreset): string {
   return svgDataUri(
     `<path d="M24 18l10-5h12l10 5 6 14-6 3-4-9v18H28V26l-4 9-6-3z" fill="${m}"/><path d="M36 13l4 8 4-8" fill="none" stroke="${a}" stroke-width="1.8"/>${lowerSvg}${bootsSvg}`,
     '#11121d',
+  );
+}
+
+export function getCharacterPresetPreview(preset: CharacterPreset): string {
+  const skin = preset.skinColor;
+  const hair = preset.hairColor;
+  const eye = preset.eyeColor;
+  const cloth = preset.outfitColor;
+  const accent = preset.outfitAccentColor;
+  const hairBack =
+    preset.hairStyle === 3 || preset.hairStyle === 11
+      ? `<path d="M25 22c0-9 7-15 15-15s15 6 15 15l2 26H23z" fill="${hair}"/>`
+      : '';
+  const crown =
+    preset.hairStyle === 6 || preset.hairStyle === 7
+      ? `<path d="M23 23l-3-7 8 2 4-9 8 5 7-7 3 8 8-2-3 9c-5-4-10-5-15-5s-11 2-17 6z" fill="${hair}"/>`
+      : `<path d="M26 24c0-10 6-16 14-16s14 6 14 16c-4-4-9-6-14-6s-10 2-14 6z" fill="${hair}"/>`;
+  const knightFur =
+    preset.outfitId === 10
+      ? `<ellipse cx="52" cy="41" rx="8" ry="5" fill="#3a3f48"/><polygon points="40,42 42,46 46,46 43,49 44,53 40,50 36,53 37,49 34,46 38,46" fill="${accent}"/>`
+      : preset.outfitId === 11
+        ? `<polygon points="27,40 34,47 40,40 46,47 53,40" fill="none" stroke="${cloth}" stroke-width="3"/>`
+        : '';
+
+  return svgDataUri(
+    `${hairBack}<path d="M24 44c3-5 9-7 16-7s13 2 16 7l6 28H18z" fill="${cloth}" stroke="${accent}" stroke-width="1.2"/>${knightFur}<circle cx="40" cy="24" r="11" fill="${skin}"/>${crown}<circle cx="36" cy="24" r="1.9" fill="${eye}"/><circle cx="44" cy="24" r="1.9" fill="${eye}"/>`,
+    '#121320',
   );
 }

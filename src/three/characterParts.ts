@@ -1,35 +1,106 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { BangsStyleId, PantsStyleId, SleeveStyleId } from '../types/character';
-import { createHairStrandTextures, getSharedFabricWrinklesBumpMap } from './proceduralTextures';
+import {
+  getCachedHairStrandTextures,
+  getSharedBrushedMetalRoughnessMap,
+  getSharedFabricNormalMap,
+  getSharedFabricWrinklesBumpMap,
+  getSharedFurBumpMap,
+  getSharedLeatherMaps,
+} from './proceduralTextures';
 import type { LimbProfileSample, ShoulderSliceSample, TorsoSliceSample } from './externalVrmCustomizer';
 
 function createMat(
   color: string,
   roughness = 0.58,
-  metalness = 0.08,
+  metalness = 0.06,
   doubleSide = false,
   withFabricWrinkles = true,
 ) {
-  const bump = withFabricWrinkles ? getSharedFabricWrinklesBumpMap() : null;
-  return new THREE.MeshStandardMaterial({
+  const c = new THREE.Color(color);
+  const sheenTint = c.clone().lerp(new THREE.Color('#ffffff'), 0.28);
+  return new THREE.MeshPhysicalMaterial({
+    color: c,
+    roughness,
+    metalness,
+    normalMap: withFabricWrinkles ? getSharedFabricNormalMap() : null,
+    normalScale: new THREE.Vector2(0.32, 0.32),
+    bumpMap: withFabricWrinkles ? getSharedFabricWrinklesBumpMap() : null,
+    bumpScale: 0.004,
+    sheen: withFabricWrinkles ? 0.42 : 0.12,
+    sheenRoughness: 0.68,
+    sheenColor: sheenTint,
+    side: doubleSide ? THREE.DoubleSide : THREE.FrontSide,
+  });
+}
+
+function createMetalMat(
+  color: string,
+  roughness = 0.24,
+  metalness = 0.90,
+  doubleSide = false,
+) {
+  return new THREE.MeshPhysicalMaterial({
     color: new THREE.Color(color),
     roughness,
     metalness,
-    bumpMap: bump,
-    bumpScale: 0.0038,
+    roughnessMap: getSharedBrushedMetalRoughnessMap(),
+    anisotropy: 0.78,
+    clearcoat: 0.16,
+    clearcoatRoughness: 0.28,
+    side: doubleSide ? THREE.DoubleSide : THREE.FrontSide,
+  });
+}
+
+function createLeatherMat(
+  color: string,
+  roughness = 0.44,
+  doubleSide = false,
+) {
+  const { bumpMap, roughnessMap } = getSharedLeatherMaps();
+  return new THREE.MeshPhysicalMaterial({
+    color: new THREE.Color(color),
+    roughness,
+    metalness: 0.12,
+    bumpMap,
+    bumpScale: 0.0045,
+    roughnessMap,
+    clearcoat: 0.22,
+    clearcoatRoughness: 0.38,
+    side: doubleSide ? THREE.DoubleSide : THREE.FrontSide,
+  });
+}
+
+function createFurMat(color: string, doubleSide = true) {
+  const c = new THREE.Color(color);
+  return new THREE.MeshPhysicalMaterial({
+    color: c,
+    roughness: 0.88,
+    metalness: 0.02,
+    bumpMap: getSharedFurBumpMap(),
+    bumpScale: 0.012,
+    sheen: 0.85,
+    sheenRoughness: 0.62,
+    sheenColor: c.clone().lerp(new THREE.Color('#ffffff'), 0.45),
     side: doubleSide ? THREE.DoubleSide : THREE.FrontSide,
   });
 }
 
 function createHairMat(hairColor: string, sheenIntensity = 0.65) {
-  const { map, bumpMap } = createHairStrandTextures(hairColor, sheenIntensity);
-  return new THREE.MeshStandardMaterial({
+  const { map, bumpMap } = getCachedHairStrandTextures(hairColor, sheenIntensity);
+  const tint = new THREE.Color(hairColor).lerp(new THREE.Color('#ffffff'), 0.45);
+  return new THREE.MeshPhysicalMaterial({
     color: new THREE.Color('#ffffff'),
     map,
     bumpMap,
-    bumpScale: 0.0028,
-    roughness: THREE.MathUtils.clamp(0.66 - sheenIntensity * 0.24, 0.34, 0.78),
+    bumpScale: 0.003,
+    roughness: THREE.MathUtils.clamp(0.60 - sheenIntensity * 0.22, 0.30, 0.72),
     metalness: 0.04,
+    specularIntensity: 0.65,
+    sheen: 0.36,
+    sheenRoughness: 0.32,
+    sheenColor: tint,
     side: THREE.FrontSide,
   });
 }
@@ -42,6 +113,93 @@ function createScalpRootMat(hairColor: string) {
     metalness: 0.02,
     side: THREE.FrontSide,
   });
+}
+
+/**
+ * Merges static meshes sharing the same material inside a single bone attachment group.
+ * Skips wind-animated `CustomFlowingCloth` meshes and handles UV/normal normalization safely.
+ */
+export function mergeGroupMeshesByMaterial(group: THREE.Group): void {
+  if (group.children.length === 0) return;
+  group.updateMatrixWorld(true);
+  const groupInv = new THREE.Matrix4().copy(group.matrixWorld).invert();
+
+  const buckets = new Map<
+    string,
+    {
+      material: THREE.Material;
+      meshes: THREE.Mesh[];
+      castShadow: boolean;
+      receiveShadow: boolean;
+    }
+  >();
+
+  group.traverse((obj) => {
+    if (!(obj instanceof THREE.Mesh)) return;
+    if (obj.name === 'CustomFlowingCloth') return;
+    if (Array.isArray(obj.material)) return;
+    const mat = obj.material;
+    const key = mat.uuid;
+    let bucket = buckets.get(key);
+    if (!bucket) {
+      bucket = {
+        material: mat,
+        meshes: [],
+        castShadow: obj.castShadow,
+        receiveShadow: obj.receiveShadow,
+      };
+      buckets.set(key, bucket);
+    }
+    bucket.meshes.push(obj);
+    bucket.castShadow = bucket.castShadow || obj.castShadow;
+    bucket.receiveShadow = bucket.receiveShadow || obj.receiveShadow;
+  });
+
+  for (const bucket of buckets.values()) {
+    if (bucket.meshes.length < 2) continue;
+
+    const prepared: THREE.BufferGeometry[] = [];
+    const relMat = new THREE.Matrix4();
+    for (const m of bucket.meshes) {
+      const cloned = m.geometry.index ? m.geometry.toNonIndexed() : m.geometry.clone();
+      relMat.multiplyMatrices(groupInv, m.matrixWorld);
+      cloned.applyMatrix4(relMat);
+
+      if (!cloned.getAttribute('normal')) {
+        cloned.computeVertexNormals();
+      }
+      if (!cloned.getAttribute('uv')) {
+        const count = cloned.getAttribute('position').count;
+        cloned.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(count * 2), 2));
+      }
+      for (const attrName of Object.keys(cloned.attributes)) {
+        if (attrName !== 'position' && attrName !== 'normal' && attrName !== 'uv') {
+          cloned.deleteAttribute(attrName);
+        }
+      }
+      prepared.push(cloned);
+    }
+
+    const merged = mergeGeometries(prepared, false);
+    for (const p of prepared) p.dispose();
+    if (!merged) continue;
+
+    for (const m of bucket.meshes) {
+      m.parent?.remove(m);
+      m.geometry.dispose();
+    }
+
+    const mergedMesh = new THREE.Mesh(merged, bucket.material);
+    mergedMesh.castShadow = bucket.castShadow;
+    mergedMesh.receiveShadow = bucket.receiveShadow;
+    group.add(mergedMesh);
+  }
+
+  for (const child of [...group.children]) {
+    if (child instanceof THREE.Group && child.children.length === 0) {
+      group.remove(child);
+    }
+  }
 }
 
 /**
@@ -61,16 +219,28 @@ function skullPoint(phi: number, ny: number, extraOut = 0.004): [number, number,
   return [sinP * rx, 0.115 + clampedNy * ry, cosP * rz];
 }
 
+// Blender-style 8-vertex sculpted diamond/concave-back anime hair ribbon profile
+const BLENDER_LOCK_PROFILE: [number, number][] = [
+  [1.0, 0.06],     // Right knife wing edge
+  [0.46, 0.66],    // Right dorsal shoulder chamfer
+  [0.0, 1.0],      // Crisp central highlight crest
+  [-0.46, 0.66],   // Left dorsal shoulder chamfer
+  [-1.0, 0.06],    // Left knife wing edge
+  [-0.58, -0.07],  // Left concave under-bevel
+  [0.0, -0.18],    // Skull-hugging concave underside
+  [0.58, -0.07],   // Right concave under-bevel
+];
+
 /**
- * Sculpted ribbon-tapered individual anime hair strand with skull-radial stabilized framing.
+ * Sculpted Blender-style diamond-ridge anime hair lock with skull-radial stabilized framing.
  */
 function createTaperedLockGeometry(
   points: [number, number, number][],
   baseWidth: number,
   baseThickness: number,
-  radialSegs = 6,
-  lengthSegs = 9,
+  lengthSegs = 10,
 ): THREE.BufferGeometry {
+  const radialSegs = BLENDER_LOCK_PROFILE.length;
   const curve = new THREE.CatmullRomCurve3(points.map((p) => new THREE.Vector3(...p)));
   const skullCenter = new THREE.Vector3(0, 0.115, 0);
 
@@ -108,23 +278,19 @@ function createTaperedLockGeometry(
     }
     prevSide.copy(side);
 
-    // Smooth sculpted anime belly -> natural soft-tapered tip (not rigid needles)
-    const widthProfile =
-      Math.sin(Math.pow(1 - t, 0.52) * Math.PI * 0.5) * (0.85 + 0.25 * Math.sin(t * Math.PI)) +
-      0.08 * (1 - t);
-    const thickProfile = (1 - Math.pow(t, 1.35)) * 0.92 + 0.08;
-    const w = baseWidth * Math.max(0.06, widthProfile);
-    const th = baseThickness * Math.max(0.05, thickProfile);
+    // Tapered root anchor -> sculpted anime belly -> sharp feathered lock tip
+    const rootEase = THREE.MathUtils.smoothstep(t, 0, 0.16) * 0.34 + 0.66;
+    const tipTaper = Math.pow(Math.max(0, 1 - t), 0.58);
+    const w = baseWidth * Math.max(0.035, rootEase * tipTaper * (0.94 + 0.18 * Math.sin(t * Math.PI)));
+    const th = baseThickness * Math.max(0.04, (1 - Math.pow(t, 1.28)) * 0.96 + 0.04);
 
     for (let j = 0; j < radialSegs; j++) {
-      const a = (j / radialSegs) * Math.PI * 2;
-      const cosA = Math.cos(a);
-      const sinA = Math.sin(a);
+      const [px, py] = BLENDER_LOCK_PROFILE[j];
       const idx = i * radialSegs + j;
 
-      positions[idx * 3] = pt.x + side.x * (cosA * w) + outward.x * (sinA * th);
-      positions[idx * 3 + 1] = pt.y + side.y * (cosA * w) + outward.y * (sinA * th);
-      positions[idx * 3 + 2] = pt.z + side.z * (cosA * w) + outward.z * (sinA * th);
+      positions[idx * 3] = pt.x + side.x * (px * w) + outward.x * (py * th);
+      positions[idx * 3 + 1] = pt.y + side.y * (px * w) + outward.y * (py * th);
+      positions[idx * 3 + 2] = pt.z + side.z * (px * w) + outward.z * (py * th);
       uvs[idx * 2] = j / radialSegs;
       uvs[idx * 2 + 1] = t;
     }
@@ -183,9 +349,9 @@ function createRecessedScalpUnderlay(): THREE.BufferGeometry {
       const phi = (u - 0.5) * Math.PI * 2;
       const frontWeight = Math.max(0, Math.cos(phi));
       const backWeight = Math.max(0, -Math.cos(phi));
-      const rimNy = 0.48 * frontWeight + 0.14 * (1 - frontWeight - backWeight) - 0.26 * backWeight;
+      const rimNy = 0.23 * frontWeight + 0.04 * (1 - frontWeight - backWeight) - 0.30 * backWeight;
       const ny = THREE.MathUtils.lerp(rimNy, 0.99, v);
-      const [x, y, z] = skullPoint(phi, ny, 0.0042);
+      const [x, y, z] = skullPoint(phi, ny, 0.0046);
       positions.push(x, y, z);
       uvs.push(u, v);
     }
@@ -279,8 +445,8 @@ export function buildHairGroup(
   const isOpenForehead = styleId === 0 || styleId === 8 || bangsStyle === 'open';
   const isShortClippedSides = styleId === 0 || styleId === 5 || styleId === 8 || styleId === 9 || styleId === 10 || styleId === 11;
 
-  // 1. Full-360 Overlapping Skull Coverage Ribbons
-  const crownStrandCount = 26;
+  // 1. Full-360 Overlapping Skull Coverage Ribbons (34 feathered Blender-style ribbons)
+  const crownStrandCount = 34;
   for (let i = 0; i < crownStrandCount; i++) {
     const u = i / crownStrandCount;
     const phi = (u - 0.5) * Math.PI * 2;
@@ -288,65 +454,81 @@ export function buildHairGroup(
     const sideWeight = Math.abs(Math.sin(phi));
     const backWeight = Math.max(0, -cosP);
     const frontWeight = Math.max(0, cosP);
-    const jitter = Math.sin(i * 2.3) * 0.03 * mess;
-    const baseLift = (0.0065 + (i % 3) * 0.0020) * vol;
-    const sideReduce = isShortClippedSides ? 1 - sideWeight * 0.24 : 1;
+    const jitter = Math.sin(i * 2.3) * 0.032 * mess;
+    const staggerLayer = (i % 2) * 0.0022;
+    const baseLift = (0.0068 + (i % 3) * 0.0018 + staggerLayer) * vol;
+    const sideReduce = isShortClippedSides ? 1 - sideWeight * 0.18 : 1;
 
-    if (isOpenForehead && frontWeight > 0.38) {
-      // Smoothly sweep front crown strands upward & back instead of pointy teeth on the brow
-      const backSweepPhi = (phi >= 0 ? 1 : -1) * Math.max(Math.abs(phi) * 1.35, 1.05);
-      const p0 = skullPoint(phi, 0.56, 0.005);
-      const p1 = skullPoint(THREE.MathUtils.lerp(phi, backSweepPhi, 0.4), 0.80, (baseLift + 0.005) * vol);
-      const p2 = skullPoint(backSweepPhi, 0.90, baseLift * 0.95);
-      const p3 = skullPoint(backSweepPhi * 1.15, 0.62, baseLift * 0.8);
-      addLock(group, mat, [p0, p1, p2, p3], 0.021, 0.0062 * vol);
+    if (isOpenForehead && frontWeight > 0.35) {
+      // Smoothly sweep front crown strands upward & back with layered side flares
+      const backSweepPhi = (phi >= 0 ? 1 : -1) * Math.max(Math.abs(phi) * 1.32, 1.02);
+      const p0 = skullPoint(phi, 0.46, 0.005);
+      const p1 = skullPoint(THREE.MathUtils.lerp(phi, backSweepPhi, 0.38), 0.78, (baseLift + 0.0065) * vol);
+      const p2 = skullPoint(backSweepPhi, 0.90, baseLift * 0.98);
+      const p3 = skullPoint(backSweepPhi * 1.15, 0.56, baseLift * 0.85);
+      addLock(group, mat, [p0, p1, p2, p3], 0.025, 0.0068 * vol);
       continue;
     }
 
     const p0 = skullPoint(phi + jitter * 0.2, 0.96, 0.005);
-    const p1 = skullPoint(phi + jitter * 0.5, 0.70, baseLift * sideReduce + 0.003);
-    const midNy = frontWeight > 0.45 ? 0.54 : backWeight > 0.3 ? 0.16 : 0.28;
-    const p2 = skullPoint(phi + jitter * 0.8, midNy, baseLift * 1.05 * sideReduce);
+    const p1 = skullPoint(phi + jitter * 0.5, 0.68, baseLift * sideReduce + 0.003);
+    const midNy = frontWeight > 0.45 ? 0.48 : backWeight > 0.3 ? 0.14 : 0.26;
+    const p2 = skullPoint(phi + jitter * 0.8, midNy, baseLift * 1.08 * sideReduce);
     const endNy =
       frontWeight > 0.45
-        ? 0.44
+        ? 0.38
         : backWeight > 0.35
-          ? -0.32 - 0.10 * (len - 1)
-          : 0.08;
-    const p3 = skullPoint(phi + jitter, endNy, baseLift * 0.82 * sideReduce);
+          ? -0.34 - 0.10 * (len - 1)
+          : 0.06;
+    const p3 = skullPoint(phi + jitter, endNy, baseLift * 0.84 * sideReduce);
 
     addLock(
       group,
       mat,
       [p0, p1, p2, p3],
-      (0.0185 + (i % 2) * 0.0028) * sideReduce,
-      0.0058 * vol * sideReduce,
+      (0.0225 + (i % 2) * 0.0032) * sideReduce,
+      0.0064 * vol * sideReduce,
     );
   }
 
-  // 2. Style-Specific Top Crown Flow (smooth natural arch — zero blocky dome!)
+  // 2. Style-Specific Top Crown Flow & Swept Wings (Silver Knight silhouette for 0 & 8)
   if (styleId === 0 || styleId === 8) {
-    const waveLift = (styleId === 8 ? 0.018 : 0.012) * vol;
-    const strandN = 10;
+    const waveLift = (styleId === 8 ? 0.020 : 0.015) * vol;
+    const strandN = 12;
     for (let k = 0; k < strandN; k++) {
       const s = (k / (strandN - 1)) * 2 - 1;
-      const startPhi = s * 0.78;
-      const asymSweep = styleId === 8 ? 0.22 : 0.04;
-      const backPhi = s < 0 ? -Math.PI + Math.abs(s) * 0.65 : Math.PI - Math.abs(s) * 0.65;
+      const startPhi = s * 0.82;
+      const asymSweep = styleId === 8 ? 0.24 : 0.06;
+      const backPhi = s < 0 ? -Math.PI + Math.abs(s) * 0.62 : Math.PI - Math.abs(s) * 0.62;
 
-      const rootPt = skullPoint(startPhi, 0.52, 0.005);
-      const crestPt = skullPoint(startPhi * 0.85 + asymSweep, 0.84, waveLift * (1 - Math.abs(s) * 0.35));
-      const upperBackPt = skullPoint(backPhi * 0.92, 0.56, waveLift * 0.75);
-      const midBackPt = skullPoint(backPhi, 0.12, 0.009 * vol);
-      const tipBackPt = skullPoint(backPhi, -0.32 - 0.12 * (len - 1), 0.006);
+      const rootPt = skullPoint(startPhi, 0.50, 0.0055);
+      const crestPt = skullPoint(startPhi * 0.84 + asymSweep, 0.84, waveLift * (1 - Math.abs(s) * 0.32));
+      const upperBackPt = skullPoint(backPhi * 0.90, 0.56, waveLift * 0.78);
+      const midBackPt = skullPoint(backPhi, 0.08, 0.011 * vol);
+      const tipBackPt = skullPoint(backPhi, -0.38 - 0.14 * (len - 1), 0.008);
 
       addLock(
         group,
         mat,
         [rootPt, crestPt, upperBackPt, midBackPt, tipBackPt],
-        0.0185,
-        0.0068,
+        0.020,
+        0.0072,
       );
+    }
+    // Layered swept side-wing feathers around ears/nape matching anime knight silhouette
+    for (const side of [-1, 1]) {
+      for (let w = 0; w < 3; w++) {
+        const phiEar = side * (1.26 + w * 0.26);
+        const yMid = 0.14 - w * 0.018;
+        const p0 = skullPoint(phiEar * 0.92, 0.50, 0.008);
+        const p1 = skullPoint(phiEar, 0.18 - w * 0.06, 0.016 * vol);
+        const p2: [number, number, number] = [
+          side * (0.118 + w * 0.006) * vol,
+          yMid - 0.048,
+          -0.022 - w * 0.024,
+        ];
+        addLock(group, mat, [p0, p1, p2], 0.017, 0.0062);
+      }
     }
   }
 
@@ -388,25 +570,30 @@ export function buildHairGroup(
     }
   }
 
-  // 4. Sculpted Layered Bangs Helper
+  // 4. Sculpted Blender-style Layered Bangs Helper (arches generously in front of brow & heart forehead!)
   const addBangCurve = (
     phi0: number,
     phi1: number,
     endNy: number,
     endYOverride: number | null,
     w: number,
-    outBoost = 0.009,
-    endZBoost = 0,
+    outBoost = 0.014,
+    endZBoost = 0.016,
   ) => {
-    const p0 = skullPoint(phi0, 0.88, 0.006);
-    const p1 = skullPoint(THREE.MathUtils.lerp(phi0, phi1, 0.42), 0.64, (0.010 + outBoost * 0.35) * vol);
-    const p2 = skullPoint(THREE.MathUtils.lerp(phi0, phi1, 0.82), 0.40, (0.012 + outBoost * 0.55) * vol);
-    const p3 = skullPoint(phi1, endNy, (0.010 + outBoost * 0.45) * vol);
+    const frontC = Math.max(0, Math.cos(phi1));
+    const p0 = skullPoint(phi0, 0.92, 0.008);
+    const p1 = skullPoint(THREE.MathUtils.lerp(phi0, phi1, 0.36), 0.68, (0.020 + outBoost * 0.55) * vol);
+    const p2 = skullPoint(THREE.MathUtils.lerp(phi0, phi1, 0.70), 0.40, (0.028 + outBoost * 0.85) * vol);
+    p2[2] += frontC * 0.020;
+    const p3 = skullPoint(THREE.MathUtils.lerp(phi0, phi1, 0.88), Math.max(0.06, endNy + 0.14), (0.032 + outBoost * 0.90) * vol);
+    p3[2] += frontC * 0.026 + endZBoost * 0.70;
+    const p4 = skullPoint(phi1, endNy, (0.028 + outBoost * 0.82) * vol);
     if (endYOverride !== null) {
-      p3[1] = endYOverride;
+      p4[1] = endYOverride;
+      p3[1] = THREE.MathUtils.lerp(p2[1], p4[1], 0.56);
     }
-    p3[2] += endZBoost;
-    addLock(group, mat, [p0, p1, p2, p3], w, 0.0062 * vol);
+    p4[2] += frontC * 0.024 + endZBoost;
+    addLock(group, mat, [p0, p1, p2, p3, p4], w, 0.0078 * vol);
   };
 
   // Style-aware bangs: swept/comma/two-block styles use custom bangs unless user picks open/curtain explicitly
@@ -434,50 +621,69 @@ export function buildHairGroup(
 
     if (bangsStyle === 'curtain') {
       for (const side of [-1, 1]) {
-        addBangCurve(side * 0.05, side * 0.52, 0.14, 0.118 - 0.022 * (bLen - 1), 0.020, 0.011, 0.008);
-        addBangCurve(side * 0.20, side * 0.74, 0.06, 0.088 - 0.024 * (bLen - 1), 0.018, 0.010, 0.006);
+        addBangCurve(side * 0.02, side * 0.38, 0.02, 0.092 - 0.022 * (bLen - 1), 0.027, 0.016, 0.016);
+        addBangCurve(side * 0.10, side * 0.58, -0.04, 0.082 - 0.024 * (bLen - 1), 0.026, 0.015, 0.014);
+        addBangCurve(side * 0.24, side * 0.82, -0.10, 0.068 - 0.024 * (bLen - 1), 0.024, 0.012, 0.010);
       }
       return;
     }
 
     if (bangsStyle === 'sideSweep') {
       const sweepSpecs = [
-        { p0: -0.45, p1: 0.08, endY: 0.130, w: 0.020 },
-        { p0: -0.15, p1: 0.36, endY: 0.125, w: 0.0195 },
-        { p0: 0.10, p1: 0.60, endY: 0.118, w: 0.0185 },
-        { p0: 0.38, p1: 0.82, endY: 0.106, w: 0.017 },
+        { p0: -0.64, p1: -0.16, endY: 0.094, w: 0.027 },
+        { p0: -0.46, p1: 0.06, endY: 0.100, w: 0.028 },
+        { p0: -0.20, p1: 0.34, endY: 0.098, w: 0.028 },
+        { p0: 0.04, p1: 0.54, endY: 0.092, w: 0.027 },
+        { p0: 0.24, p1: 0.76, endY: 0.084, w: 0.025 },
+        { p0: 0.44, p1: 0.96, endY: 0.074, w: 0.023 },
       ];
       for (const sp of sweepSpecs) {
-        addBangCurve(sp.p0, sp.p1, 0.22, sp.endY - 0.02 * (bLen - 1), sp.w, 0.010, 0.007);
+        addBangCurve(sp.p0, sp.p1, 0.04, sp.endY - 0.02 * (bLen - 1), sp.w, 0.015, 0.016);
       }
       return;
     }
 
     if (bangsStyle === 'wispy') {
-      const wispySpecs = [
-        { phi: -0.58, endY: 0.118, w: 0.016 },
-        { phi: -0.26, endY: 0.132, w: 0.0155 },
-        { phi: 0.03, endY: 0.136, w: 0.0155 },
-        { phi: 0.30, endY: 0.131, w: 0.0155 },
-        { phi: 0.60, endY: 0.116, w: 0.016 },
+      // Two-tier Blender anime layered bangs reaching brow/eyelash level cleanly with diagonal taper!
+      const wispyMain = [
+        { phi0: -0.52, phi1: -0.86, endY: 0.072, w: 0.027 },
+        { phi0: -0.34, phi1: -0.58, endY: 0.086, w: 0.028 },
+        { phi0: -0.16, phi1: -0.34, endY: 0.090, w: 0.027 },
+        { phi0: -0.08, phi1: 0.08, endY: 0.092, w: 0.026 },
+        { phi0: 0.14, phi1: -0.12, endY: 0.090, w: 0.026 },
+        { phi0: 0.06, phi1: 0.30, endY: 0.088, w: 0.027 },
+        { phi0: 0.24, phi1: 0.52, endY: 0.084, w: 0.028 },
+        { phi0: 0.44, phi1: 0.80, endY: 0.074, w: 0.026 },
       ];
-      for (const ws of wispySpecs) {
-        addBangCurve(ws.phi, ws.phi * 1.06, 0.26, ws.endY - 0.02 * (bLen - 1), ws.w, 0.008, 0.005);
+      for (const ws of wispyMain) {
+        addBangCurve(ws.phi0, ws.phi1, 0.02, ws.endY - 0.020 * (bLen - 1), ws.w, 0.020, 0.022);
+      }
+      // Upper feathered Blender highlight layer for crisp anime silhouette depth
+      const wispyUpper = [
+        { phi0: -0.40, phi1: -0.66, endY: 0.096, w: 0.022 },
+        { phi0: -0.12, phi1: -0.24, endY: 0.104, w: 0.022 },
+        { phi0: 0.08, phi1: 0.22, endY: 0.104, w: 0.022 },
+        { phi0: 0.36, phi1: 0.64, endY: 0.096, w: 0.022 },
+      ];
+      for (const wu of wispyUpper) {
+        addBangCurve(wu.phi0, wu.phi1, 0.06, wu.endY - 0.016 * (bLen - 1), wu.w, 0.024, 0.024);
       }
       return;
     }
 
-    // Default 'parted': thick smooth layered forehead sweep (never pointy comb teeth!)
+    // Default 'parted': thick smooth layered forehead sweep covering brows naturally
     const partedSpecs = [
-      { phi0: 0.44, phi1: 0.78, endY: 0.108, w: 0.020 },
-      { phi0: 0.18, phi1: 0.50, endY: 0.126, w: 0.0195 },
-      { phi0: 0.02, phi1: 0.22, endY: 0.134, w: 0.018 },
-      { phi0: -0.06, phi1: -0.28, endY: 0.132, w: 0.018 },
-      { phi0: -0.24, phi1: -0.56, endY: 0.122, w: 0.0195 },
-      { phi0: -0.48, phi1: -0.80, endY: 0.106, w: 0.020 },
+      { phi0: 0.42, phi1: 0.84, endY: 0.082, w: 0.027 },
+      { phi0: 0.22, phi1: 0.58, endY: 0.092, w: 0.028 },
+      { phi0: 0.06, phi1: 0.34, endY: 0.098, w: 0.027 },
+      { phi0: 0.00, phi1: 0.16, endY: 0.102, w: 0.025 },
+      { phi0: -0.02, phi1: -0.20, endY: 0.100, w: 0.025 },
+      { phi0: -0.14, phi1: -0.44, endY: 0.096, w: 0.027 },
+      { phi0: -0.28, phi1: -0.66, endY: 0.088, w: 0.028 },
+      { phi0: -0.46, phi1: -0.86, endY: 0.080, w: 0.027 },
     ];
     for (const ps of partedSpecs) {
-      addBangCurve(ps.phi0, ps.phi1, 0.24, ps.endY - 0.020 * (bLen - 1), ps.w, 0.010, 0.007);
+      addBangCurve(ps.phi0, ps.phi1, 0.04, ps.endY - 0.020 * (bLen - 1), ps.w, 0.015, 0.018);
     }
   };
 
@@ -513,59 +719,78 @@ export function buildHairGroup(
 
   switch (styleId) {
     case 0: {
-      // 0: مسحوب للخلف — clean open forehead + 2 subtle side-swept temple curls
+      // 0: مسحوب للخلف — royal swept-back forehead crest + parted knight bangs + temple sweeps + flowing shoulder-nape locks
+      if (useCustomStyleBangs) {
+        addBangCurve(-0.10, -0.58, 0.06, 0.088 - 0.018 * (bLen - 1), 0.026, 0.014, 0.014);
+        addBangCurve(0.10, 0.58, 0.06, 0.088 - 0.018 * (bLen - 1), 0.026, 0.014, 0.014);
+        addBangCurve(-0.04, 0.30, 0.08, 0.102 - 0.016 * (bLen - 1), 0.024, 0.014, 0.015);
+        addBangCurve(0.04, -0.30, 0.08, 0.102 - 0.016 * (bLen - 1), 0.024, 0.014, 0.015);
+        addBangCurve(-0.32, -0.84, 0.02, 0.082 - 0.016 * (bLen - 1), 0.024, 0.012, 0.010);
+        addBangCurve(0.32, 0.84, 0.02, 0.082 - 0.016 * (bLen - 1), 0.024, 0.012, 0.010);
+      }
       for (const side of [-1, 1]) {
         addLock(
           group,
           mat,
           [
-            skullPoint(side * 0.35, 0.56, 0.006),
-            skullPoint(side * 0.68, 0.66, 0.011 * vol),
-            skullPoint(side * 1.12, 0.42, 0.007),
+            skullPoint(side * 0.24, 0.50, 0.007),
+            skullPoint(side * 0.62, 0.70, 0.015 * vol),
+            skullPoint(side * 1.18, 0.36, 0.012 * vol),
           ],
-          0.016,
-          0.0055,
+          0.024,
+          0.007,
+        );
+        addLock(
+          group,
+          mat,
+          [
+            skullPoint(side * 0.74, 0.56, 0.006),
+            skullPoint(side * 0.94, 0.34, 0.010 * vol),
+            skullPoint(side * 1.08, 0.14, 0.009 * vol),
+          ],
+          0.021,
+          0.0065,
         );
       }
-      addBackStrandRing(11, 1.05, 0.025 - 0.03 * (len - 1), 0.011 * vol, 0.017, 0.0062, 0.004);
+      addBackStrandRing(14, 1.22, 0.002 - 0.04 * (len - 1), 0.013 * vol, 0.021, 0.007, 0.005);
       break;
     }
     case 1: {
       // 1: طبقات ناعمة متدرجة متوسطة الطول — layered shoulder-grazing bob
-      addBackStrandRing(13, 1.40, -0.03 - 0.07 * len, 0.015 * vol, 0.0185, 0.0068, 0.007);
+      addBackStrandRing(14, 1.42, -0.035 - 0.07 * len, 0.016 * vol, 0.0195, 0.007, 0.007);
       break;
     }
     case 2: {
       // 2: تدرج كثيف علوي مع أطراف خلفية متفرعة (Wolf Cut) — bold outward neck wings!
-      addBackStrandRing(11, 1.25, 0.045, 0.015 * vol, 0.0175, 0.0065, 0.008);
+      addBackStrandRing(12, 1.28, 0.042, 0.016 * vol, 0.0185, 0.0068, 0.008);
       for (const side of [-1, 1]) {
         for (let w = 0; w < 3; w++) {
           const p0 = skullPoint(side * (1.38 + w * 0.25), 0.36, 0.010 * vol);
           const p1: [number, number, number] = [side * (0.095 + w * 0.006), 0.04 - w * 0.012, 0.008 - w * 0.018];
-          const p2: [number, number, number] = [side * (0.122 + w * 0.008), -0.055 - 0.04 * len - w * 0.016, 0.016 - w * 0.020];
-          addLock(group, mat, [p0, p1, p2], 0.017, 0.0062);
+          const p2: [number, number, number] = [side * (0.125 + w * 0.008), -0.055 - 0.04 * len - w * 0.016, 0.016 - w * 0.020];
+          addLock(group, mat, [p0, p1, p2], 0.018, 0.0066);
         }
       }
       for (let i = -5; i <= 5; i++) {
         const phi = Math.PI - (i / 5) * 1.25;
-        const flick = (i === 0 ? 0.01 : i < 0 ? -1 : 1) * (0.024 + 0.012 * mess);
+        const flick = (i === 0 ? 0.01 : i < 0 ? -1 : 1) * (0.026 + 0.012 * mess);
         const pTop = skullPoint(phi, 0.28, 0.010 * vol);
         const pMid = skullPoint(phi, -0.15, 0.016 * vol);
         const pTip: [number, number, number] = [
           pMid[0] + flick,
           -0.08 - 0.085 * len,
-          pMid[2] - 0.016,
+          pMid[2] - 0.018,
         ];
-        addLock(group, mat, [pTop, pMid, pTip], 0.0165, 0.006);
+        addLock(group, mat, [pTop, pMid, pTip], 0.0175, 0.0064);
       }
       break;
     }
     case 3: {
-      // 3: طويل مستقيم بخصل جانبية محددة (Hime Cut) — blunt straight bangs above eyes + bold cheek blocks + long cape
+      // 3: طويل مستقيم بخصل جانبية محددة (Hime Cut) — dense brow-level straight bangs + bold cheek blocks + long cape
       if (useCustomStyleBangs) {
-        const himeBangs = [-0.48, -0.26, -0.08, 0.10, 0.28, 0.50];
+        const himeBangs = [-0.62, -0.44, -0.26, -0.09, 0.09, 0.26, 0.44, 0.62];
         for (const phi of himeBangs) {
-          addBangCurve(phi, phi * 1.02, 0.28, 0.140 - 0.012 * (bLen - 1), 0.023, 0.010, 0.008);
+          addBangCurve(phi * 0.92, phi * 1.04, 0.06, 0.094 - 0.016 * (bLen - 1), 0.025, 0.014, 0.014);
         }
       }
       for (const side of [-1, 1]) {
@@ -619,113 +844,126 @@ export function buildHairGroup(
     }
     case 5: {
       // 5: قصير مرتب متدرج الجوانب — sleek boyish neat crop
-      addBackStrandRing(10, 1.08, 0.042 - 0.02 * (len - 1), 0.008 * vol, 0.015, 0.0055, 0.003);
+      addBackStrandRing(11, 1.12, 0.040 - 0.02 * (len - 1), 0.009 * vol, 0.016, 0.0058, 0.003);
       break;
     }
     case 6: {
-      // 6: خصل حادة متفرعة للأعلى بميلان — full 360° starburst anime spikes + slanted eye fringe
+      // 6: خصل حادة متفرعة للأعلى بميلان — full 360° starburst anime spikes + full brow-covering jagged bangs
       if (useCustomStyleBangs) {
-        addBangCurve(-0.35, 0.05, 0.22, 0.116 - 0.018 * (bLen - 1), 0.020, 0.012, 0.010);
-        addBangCurve(0.10, 0.48, 0.22, 0.108 - 0.020 * (bLen - 1), 0.020, 0.013, 0.010);
-        addBangCurve(-0.55, -0.78, 0.20, 0.120, 0.018, 0.011, 0.006);
+        addBangCurve(-0.46, 0.04, 0.06, 0.088 - 0.018 * (bLen - 1), 0.025, 0.015, 0.014);
+        addBangCurve(0.06, 0.50, 0.06, 0.086 - 0.020 * (bLen - 1), 0.025, 0.015, 0.014);
+        addBangCurve(-0.18, 0.22, 0.08, 0.096 - 0.016 * (bLen - 1), 0.024, 0.014, 0.014);
+        addBangCurve(-0.56, -0.86, 0.04, 0.086 - 0.014 * (bLen - 1), 0.024, 0.013, 0.010);
+        addBangCurve(0.42, 0.84, 0.04, 0.084 - 0.014 * (bLen - 1), 0.024, 0.013, 0.010);
+        addBangCurve(0.32, -0.14, 0.08, 0.094 - 0.016 * (bLen - 1), 0.023, 0.014, 0.014);
       }
-      for (let i = 0; i < 16; i++) {
-        const phi = (i / 16) * Math.PI * 2;
-        const leanX = 0.022;
-        const pRoot = skullPoint(phi, 0.64, 0.005);
-        const pMid = skullPoint(phi, 0.84, 0.022 * vol);
-        const pTip = skullPoint(phi, 0.90, 0.054 * len * vol);
+      for (let i = 0; i < 18; i++) {
+        const phi = (i / 18) * Math.PI * 2;
+        const leanX = 0.018;
+        const pRoot = skullPoint(phi, 0.56, 0.005);
+        const pMid = skullPoint(phi, 0.80, 0.020 * vol);
+        const pTip = skullPoint(phi, 0.90, 0.050 * len * vol);
         pMid[0] += leanX * 0.5;
         pTip[0] += leanX;
-        pTip[1] += 0.022 * len;
-        addLock(group, mat, [pRoot, pMid, pTip], 0.018, 0.0065);
+        pTip[1] += 0.020 * len;
+        addLock(group, mat, [pRoot, pMid, pTip], 0.021, 0.0068);
       }
       for (const side of [-1, 1]) {
         for (let s = 0; s < 3; s++) {
           const nyS = 0.42 - s * 0.18;
           const p0 = skullPoint(side * 1.48, nyS, 0.006);
-          const p1 = skullPoint(side * 1.54, nyS - 0.05, 0.024 * vol);
-          const p2 = skullPoint(side * 1.56, nyS - 0.10, 0.048 * len * vol);
-          addLock(group, mat, [p0, p1, p2], 0.016, 0.0058);
+          const p1 = skullPoint(side * 1.54, nyS - 0.05, 0.022 * vol);
+          const p2 = skullPoint(side * 1.56, nyS - 0.10, 0.044 * len * vol);
+          addLock(group, mat, [p0, p1, p2], 0.019, 0.0062);
         }
       }
-      addBackStrandRing(9, 1.05, 0.025, 0.011 * vol, 0.0155, 0.0058, 0.007);
+      addBackStrandRing(11, 1.20, 0.020, 0.014 * vol, 0.019, 0.0062, 0.008);
       break;
     }
     case 7: {
-      // 7: كثيف مبعثر متعدد الاتجاهات — crisscrossed tousled anime shag + side flips
+      // 7: كثيف مبعثر متعدد الاتجاهات — Trickster layered tousled bob + fuller wispy forehead bangs
       if (useCustomStyleBangs) {
-        addBangCurve(-0.48, 0.12, 0.22, 0.118 - 0.018 * (bLen - 1), 0.0185, 0.011, 0.009);
-        addBangCurve(0.42, -0.08, 0.22, 0.124 - 0.018 * (bLen - 1), 0.0185, 0.012, 0.012);
-        addBangCurve(0.18, 0.68, 0.18, 0.110 - 0.020 * (bLen - 1), 0.0175, 0.010, 0.007);
-        addBangCurve(-0.22, -0.74, 0.18, 0.114 - 0.020 * (bLen - 1), 0.0175, 0.010, 0.007);
+        addBangCurve(-0.50, 0.06, 0.06, 0.090 - 0.018 * (bLen - 1), 0.026, 0.016, 0.016);
+        addBangCurve(0.46, -0.06, 0.06, 0.094 - 0.018 * (bLen - 1), 0.026, 0.016, 0.018);
+        addBangCurve(-0.14, 0.18, 0.08, 0.098 - 0.016 * (bLen - 1), 0.025, 0.015, 0.016);
+        addBangCurve(0.20, 0.72, 0.04, 0.084 - 0.020 * (bLen - 1), 0.024, 0.014, 0.012);
+        addBangCurve(-0.24, -0.78, 0.04, 0.086 - 0.020 * (bLen - 1), 0.024, 0.014, 0.012);
+        addBangCurve(0.44, 0.90, 0.02, 0.078 - 0.018 * (bLen - 1), 0.022, 0.012, 0.010);
       }
       for (const side of [-1, 1]) {
-        const p0 = skullPoint(side * 1.35, 0.36, 0.007);
-        const p1 = skullPoint(side * 1.45, 0.16, 0.022 * vol);
-        const p2: [number, number, number] = [side * 0.118 * vol, 0.075, 0.026];
-        addLock(group, mat, [p0, p1, p2], 0.016, 0.006);
+        for (let s = 0; s < 2; s++) {
+          const p0 = skullPoint(side * (1.24 + s * 0.22), 0.36 - s * 0.08, 0.008);
+          const p1 = skullPoint(side * (1.38 + s * 0.22), 0.14 - s * 0.08, 0.020 * vol);
+          const p2: [number, number, number] = [side * (0.118 + s * 0.010) * vol, 0.068 - s * 0.024, 0.024 - s * 0.026];
+          addLock(group, mat, [p0, p1, p2], 0.020, 0.0066);
+        }
       }
-      for (let i = -6; i <= 6; i++) {
-        const u = i / 6;
-        const phi = Math.PI - u * 1.42;
-        const rnd = (((i + 7) * 37) % 11) / 10 - 0.5;
-        const jitter = rnd * 0.026 * (0.5 + mess);
-        const p0 = skullPoint(phi, 0.80, 0.008);
-        const p1 = skullPoint(phi, 0.36, 0.020 * vol);
+      for (let i = -7; i <= 7; i++) {
+        const u = i / 7;
+        const phi = Math.PI - u * 1.48;
+        const rnd = (((i + 9) * 37) % 11) / 10 - 0.5;
+        const jitter = rnd * 0.022 * (0.45 + mess);
+        const p0 = skullPoint(phi, 0.78, 0.008);
+        const p1 = skullPoint(phi, 0.30, 0.019 * vol);
         p1[0] += jitter;
-        const p2 = skullPoint(phi, -0.15, 0.018 * vol);
-        p2[0] += jitter * 1.4;
-        const p3: [number, number, number] = [p2[0] + jitter, 0.0 - 0.055 * len, p2[2] - 0.008];
-        addLock(group, mat, [p0, p1, p2, p3], 0.0175, 0.0065);
+        const p2 = skullPoint(phi, -0.10, 0.021 * vol);
+        p2[0] += jitter * 1.25;
+        const flareDirX = Math.sin(phi) * 0.026;
+        const flareDirZ = Math.cos(phi) * 0.028;
+        const p3: [number, number, number] = [
+          p2[0] + flareDirX + jitter,
+          0.026 - 0.045 * len + Math.abs(u) * 0.015,
+          p2[2] + flareDirZ,
+        ];
+        addLock(group, mat, [p0, p1, p2, p3], 0.021, 0.0068);
       }
       break;
     }
     case 8: {
-      // 8: مرفوع كثيف من الأعلى ومتراجع للخلف (Pompadour / Quiff — smooth upward wave, zero brow zigzag!)
-      for (let q = -2; q <= 2; q++) {
-        const startPhi = q * 0.19;
-        const crestPhi = startPhi + 0.14;
+      // 8: مرفوع كثيف من الأعلى ومتراجع للخلف (Pompadour / Quiff — fuller hairline crest + side fade)
+      for (let q = -3; q <= 3; q++) {
+        const startPhi = q * 0.16;
+        const crestPhi = startPhi + 0.10;
         const backPhi = crestPhi < 0 ? -Math.PI + 0.45 : Math.PI - 0.45;
-        const crestLift = (0.030 - Math.abs(q) * 0.004) * vol;
-        const pRoot = skullPoint(startPhi, 0.62, 0.006);
-        const pPeak = skullPoint(crestPhi, 0.82, crestLift);
-        const pCrown = skullPoint(crestPhi * 1.15, 0.92, crestLift * 0.80);
-        const pBack = skullPoint(backPhi, 0.52, 0.014 * vol);
-        addLock(group, mat, [pRoot, pPeak, pCrown, pBack], 0.0245, 0.0092 * vol);
+        const crestLift = (0.032 - Math.abs(q) * 0.0035) * vol;
+        const pRoot = skullPoint(startPhi, 0.50, 0.006);
+        const pPeak = skullPoint(crestPhi, 0.76, crestLift);
+        const pCrown = skullPoint(crestPhi * 1.12, 0.90, crestLift * 0.85);
+        const pBack = skullPoint(backPhi, 0.50, 0.015 * vol);
+        addLock(group, mat, [pRoot, pPeak, pCrown, pBack], 0.027, 0.0094 * vol);
       }
-      addBackStrandRing(9, 0.95, 0.045 - 0.02 * (len - 1), 0.009 * vol, 0.0155, 0.0055, 0.004);
+      addBackStrandRing(11, 1.05, 0.038 - 0.025 * (len - 1), 0.010 * vol, 0.0185, 0.006, 0.004);
       break;
     }
     case 9: {
       // 9: انحناء أمامي مقسوم بنسبة 6:4 (Korean Comma Hair!)
-      // Deep 6:4 swooping C-comma over right eye + swept-back left temple
-      addBangCurve(-0.20, 0.28, 0.18, 0.112 - 0.020 * (bLen - 1), 0.024, 0.014, 0.012);
-      addBangCurve(-0.34, 0.02, 0.22, 0.122 - 0.018 * (bLen - 1), 0.020, 0.012, 0.010);
-      addBangCurve(0.28, 0.72, 0.36, 0.150, 0.019, 0.010, 0.005);
-      addBackStrandRing(11, 1.18, 0.01 - 0.03 * (len - 1), 0.011 * vol, 0.0165, 0.006, 0.005);
+      addBangCurve(-0.20, 0.28, 0.06, 0.092 - 0.020 * (bLen - 1), 0.027, 0.015, 0.016);
+      addBangCurve(-0.34, 0.02, 0.08, 0.100 - 0.018 * (bLen - 1), 0.025, 0.014, 0.014);
+      addBangCurve(0.28, 0.72, 0.18, 0.120, 0.022, 0.012, 0.009);
+      addBackStrandRing(11, 1.18, 0.01 - 0.03 * (len - 1), 0.011 * vol, 0.018, 0.006, 0.005);
       break;
     }
     case 10: {
       // 10: تدرج ثنائي الطبقات بفرق وسطي (Two-Block 5:5 Heart Curtain)
       for (const side of [-1, 1]) {
-        addBangCurve(side * 0.04, side * 0.58, 0.12, 0.108 - 0.022 * (bLen - 1), 0.023, 0.013, 0.010);
-        addBangCurve(side * 0.16, side * 0.84, 0.06, 0.088 - 0.024 * (bLen - 1), 0.020, 0.011, 0.007);
+        addBangCurve(side * 0.04, side * 0.58, 0.02, 0.090 - 0.022 * (bLen - 1), 0.026, 0.015, 0.014);
+        addBangCurve(side * 0.16, side * 0.84, -0.04, 0.072 - 0.024 * (bLen - 1), 0.024, 0.013, 0.010);
       }
-      addBackStrandRing(10, 1.05, 0.04 - 0.025 * (len - 1), 0.010 * vol, 0.0155, 0.0055, 0.004);
+      addBackStrandRing(10, 1.05, 0.04 - 0.025 * (len - 1), 0.010 * vol, 0.017, 0.0055, 0.004);
       break;
     }
     case 11:
     default: {
-      // 11: ربطة خلفية مرتفعة ومنسدلة (High Side-Swept Ponytail)
+      // 11: ربطة خلفية مرتفعة ومنسدلة (High Side-Swept Ponytail + full brow curtain framing)
       for (const side of [-1, 1]) {
-        addBangCurve(side * 0.28, side * 0.86, 0.34, 0.126, 0.017, 0.008, 0.004);
+        addBangCurve(side * 0.04, side * 0.42, 0.04, 0.094 - 0.018 * (bLen - 1), 0.025, 0.018, 0.018);
+        addBangCurve(side * 0.18, side * 0.72, 0.02, 0.088 - 0.018 * (bLen - 1), 0.023, 0.016, 0.014);
       }
-      addBackStrandRing(9, 1.0, 0.045, 0.009 * vol, 0.0155, 0.0055, 0.003);
+      addBackStrandRing(10, 1.05, 0.042, 0.009 * vol, 0.0175, 0.0058, 0.003);
 
       const band = new THREE.Mesh(
         new THREE.TorusGeometry(0.025, 0.0065, 10, 20),
-        createMat('#d4af37', 0.28, 0.8),
+        createMetalMat('#d4af37', 0.24, 0.88),
       );
       band.position.set(0.018, 0.198, -0.095);
       band.rotation.set(0.55, 0.22, 0);
@@ -742,7 +980,7 @@ export function buildHairGroup(
             [0.072 + ox * 1.8 - wave, 0.035 - 0.095 * len, -0.148],
             [0.062 + ox * 1.3 + wave * 0.5, -0.14 - 0.18 * len, -0.118],
           ],
-          0.020 * vol,
+          0.021 * vol,
           0.0078,
         );
       }
@@ -755,12 +993,13 @@ export function buildHairGroup(
       group,
       mat,
       [
-        [0.0, 0.222, -0.006],
-        [0.006, 0.250, -0.010],
-        [0.015, 0.246, -0.024],
+        [0.002, 0.220, 0.012],
+        [-0.010, 0.256, 0.024],
+        [-0.024, 0.278, 0.008],
+        [-0.018, 0.264, -0.016],
       ],
-      0.007,
-      0.0032,
+      0.0085,
+      0.0036,
     );
   }
 
@@ -780,6 +1019,7 @@ export function buildHairGroup(
     }
   }
 
+  mergeGroupMeshesByMaterial(group);
   return group;
 }
 
@@ -1057,8 +1297,10 @@ function createTorsoGarmentShell({
     let y: number;
     let wy: number;
     if (m && m.torsoSlices.length >= 2) {
-      const wyBot = m.hipsPos.y - 0.015;
-      const wyTop = m.neckPos.y - 0.005;
+      const minBot = m.hipsPos.y - 0.024;
+      const maxTop = m.neckPos.y - 0.008;
+      const wyBot = THREE.MathUtils.clamp(m.chestPos.y + yBottom, minBot, maxTop - 0.08);
+      const wyTop = THREE.MathUtils.clamp(m.chestPos.y + yTop, wyBot + 0.06, maxTop);
       wy = THREE.MathUtils.lerp(wyBot, wyTop, v);
       y = wy - m.chestPos.y;
     } else {
@@ -1070,7 +1312,7 @@ function createTorsoGarmentShell({
     const flare = flareBottom * bottomT;
 
     let halfGap = 0;
-    const dropFromTop = m ? m.neckPos.y - 0.005 - wy : yTop - y;
+    const dropFromTop = m ? m.neckPos.y - 0.010 - wy : yTop - y;
     if (openVNeck && dropFromTop < vNeckDepth) {
       const openT = THREE.MathUtils.clamp(1 - dropFromTop / vNeckDepth, 0, 1);
       halfGap = Math.pow(openT, 0.78) * Math.PI * 0.14;
@@ -1084,13 +1326,13 @@ function createTorsoGarmentShell({
       const dx = sample.cx - m.chestPos.x;
       const dz = sample.cz - m.chestPos.z;
       const extClr = Math.max(clearance, 0.017) + flare;
-      const topNapeLift = v > 0.80 ? (v - 0.80) / 0.20 : 0;
+      const topNapeLift = v > 0.85 ? (v - 0.85) / 0.15 : 0;
       for (let j = 0; j <= radialSegs; j++) {
         const u = j / radialSegs;
         const a = startAng + u * sweep;
         const r = sample.radiusAt(a) + extClr;
-        const sideBackWeight = Math.max(0, 0.35 - Math.sin(a) * 0.6);
-        const yLift = topNapeLift * sideBackWeight * 0.018;
+        const backWeight = Math.max(0, -Math.sin(a));
+        const yLift = topNapeLift * backWeight * 0.007;
         positions.push(dx + Math.cos(a) * r, y + yLift, dz + Math.sin(a) * r);
         uvs.push(u, v);
       }
@@ -1159,8 +1401,8 @@ function createShoulderYokeGeometry(
     measured && measured.length >= 2
       ? measured.map((s, idx) => {
           const isOuter = idx === measured.length - 1;
-          const ryPad = isOuter ? Math.max(0.016, clearance + 0.002) : clearance + 0.010;
-          const rzPad = isOuter ? Math.max(0.016, clearance + 0.002) : clearance + 0.011;
+          const ryPad = isOuter ? 0.020 : 0.016;
+          const rzPad = isOuter ? 0.022 : 0.018;
           return {
             x: s.x - m.chestPos.x,
             y: s.cy - m.chestPos.y,
@@ -1183,24 +1425,24 @@ function createShoulderYokeGeometry(
               x: (topSlice.cx - m.chestPos.x) + sideSign * (topSlice.rx * 0.56),
               y: topY - m.chestPos.y - 0.008,
               z: topSlice.cz - m.chestPos.z + 0.010,
-              ry: Math.max(0.056, topSlice.rx * 0.65 + clearance),
-              rz: Math.max(topSlice.rzFront, topSlice.rzBack) * 1.15 + clearance + 0.012,
+              ry: Math.max(0.062, topSlice.rx * 0.72 + clearance),
+              rz: Math.max(topSlice.rzFront, topSlice.rzBack) * 1.18 + clearance + 0.014,
               isOuter: false,
             },
             {
               x: (midSlice.cx - m.chestPos.x) + sideSign * Math.max(midSlice.rx * 0.8, Math.abs(shWorld.x - m.chestPos.x) * 0.7),
               y: THREE.MathUtils.lerp(topY, shWorld.y + 0.01, 0.5) - m.chestPos.y,
               z: THREE.MathUtils.lerp(midSlice.cz, shWorld.z, 0.5) - m.chestPos.z,
-              ry: Math.max(0.058, armR * 1.05),
-              rz: Math.max(midSlice.rzFront, midSlice.rzBack) * 1.14 + clearance + 0.012,
+              ry: Math.max(0.064, armR * 1.15),
+              rz: Math.max(midSlice.rzFront, midSlice.rzBack) * 1.18 + clearance + 0.014,
               isOuter: false,
             },
             {
-              x: shWorld.x - m.chestPos.x + sideSign * 0.012,
+              x: shWorld.x - m.chestPos.x + sideSign * 0.016,
               y: shWorld.y - m.chestPos.y + 0.008,
               z: shWorld.z - m.chestPos.z,
-              ry: armR * 1.10,
-              rz: armR * 1.10,
+              ry: armR * 1.18,
+              rz: armR * 1.18,
               isOuter: true,
             },
           ];
@@ -1214,14 +1456,18 @@ function createShoulderYokeGeometry(
   for (let i = 0; i < rings.length; i++) {
     const ring = rings[i];
     const v = i / (rings.length - 1);
-    const xSpread = ring.isOuter ? 0.010 : 0.007;
+    const outShift = ring.isOuter ? 0.018 : 0.004;
+    const topSlope = ring.isOuter ? 0.012 : 0.005;
     for (let j = 0; j <= radialSegs; j++) {
       const u = j / radialSegs;
       const a = u * Math.PI * 2;
+      // Extend outer shoulder cap over upper-outer deltoid & pad rear (-Z) shoulder blade blend zone
+      const xPos = ring.x + sideSign * (outShift + Math.max(0, Math.sin(a)) * topSlope);
+      const rearZScale = Math.cos(a) < 0 ? 1.24 : 1.04;
       positions.push(
-        ring.x + sideSign * Math.cos(a) * xSpread,
+        xPos,
         ring.y + Math.sin(a) * ring.ry,
-        ring.z + Math.cos(a) * ring.rz,
+        ring.z + Math.cos(a) * ring.rz * rearZScale,
       );
       uvs.push(u, v);
     }
@@ -1366,7 +1612,7 @@ function createFlatRibbonCurveGeometry(
 function createFlowingFlaredHem({
   fit,
   gender,
-  yStart = 0.04,
+  yStart = 0.030,
   dropLen = 0.36,
   flareTop = 1.04,
   flareBot = 1.48,
@@ -1439,7 +1685,7 @@ function createFlowingFlaredHem({
 function createFlowingCoatTail({
   fit,
   gender,
-  yStart = 0.04,
+  yStart = 0.030,
   dropLen = 0.44,
   flareTop = 1.08,
   flareBot = 1.44,
@@ -1556,10 +1802,10 @@ export function buildOutfitGroups(options: {
 
   const mainMat = createMat(outfitColor, 0.48, 0.06);
   const mainDoubleMat = createMat(outfitColor, 0.48, 0.06, true);
-  const accentMat = createMat(accentColor, 0.24, 0.82);
-  const leatherMat = createMat('#1b181c', 0.44, 0.2);
-  const beltLeatherMat = createMat('#4a3525', 0.48, 0.16);
-  const innerWhiteMat = createMat('#f4f6fa', 0.46, 0.05);
+  const accentMat = createMetalMat(accentColor, 0.22, 0.88);
+  const leatherMat = createLeatherMat('#1b181c', 0.42, true);
+  const beltLeatherMat = createLeatherMat('#4a3525', 0.46, true);
+  const innerWhiteMat = createMat('#f4f6fa', 0.46, 0.05, true);
   const pantsMat = createMat(pantsColor, 0.56, 0.05, true);
 
   const spine = new THREE.Group();
@@ -1582,12 +1828,12 @@ export function buildOutfitGroups(options: {
   rightThigh.name = 'CustomOutfitRThigh';
 
   const m = fit.externalMetrics;
-  const topYRel = m ? m.neckPos.y - m.chestPos.y + 0.004 : 0.162;
+  const topYRel = m ? m.neckPos.y - m.chestPos.y - 0.008 : 0.156;
 
   // Dynamic chest-slice helper anchored to exact drop below neck_01!
   const chestAt = (dropFromNeck: number, clr = 0.015) => {
     if (m && m.torsoSlices.length >= 2) {
-      const wy = m.neckPos.y - 0.005 - dropFromNeck;
+      const wy = m.neckPos.y - 0.008 - dropFromNeck;
       const sl = sampleExternalTorsoSlice(m.torsoSlices, wy);
       return {
         x: sl.cx - m.chestPos.x,
@@ -1598,17 +1844,17 @@ export function buildOutfitGroups(options: {
         rzB: sl.rzBack + clr,
       };
     }
-    const yLocal = 0.162 - dropFromNeck;
+    const yLocal = 0.156 - dropFromNeck;
     const env = evalTorsoEnvelope(1.22 + yLocal, gender, fit, clr);
     return { x: 0, y: yLocal, z: 0, rx: env.rx, rzF: env.rzF, rzB: env.rzB };
   };
 
-  // Sync waist belt cleanly on spine / hips
-  if (includeTop) {
+  // Sync waist belt cleanly on spine / hips (armor 10 & trickster 11 use integrated waist designs)
+  if (includeTop && outfitId !== 10 && outfitId !== 11) {
     if (m && m.torsoSlices.length >= 2) {
       const beltWy = m.hipsPos.y + 0.055;
       const sample = sampleExternalTorsoSlice(m.torsoSlices, beltWy);
-      const beltClr = 0.026;
+      const beltClr = 0.034;
       const beltThick = 0.0045;
       const hh = 0.020;
       const segs = 44;
@@ -1689,40 +1935,55 @@ export function buildOutfitGroups(options: {
     }
   }
 
-  // Pleated Skirt synced with torsoSlices or hipWidth
+  // Pleated Skirt synced cleanly with monotonic hip curve (never bulges out horizontally!)
   const hipEnv = evalTorsoEnvelope(0.95, gender, fit, 0.024);
-  if (includePants && pantsStyle === 'skirt') {
-    const yStart = 0.05;
+  const hasFullLowerRobe = includeTop && (outfitId === 1 || outfitId === 3);
+  if (includePants && pantsStyle === 'skirt' && !hasFullLowerRobe) {
+    const yStart = 0.048;
     const dropLen = 0.34;
-    const rows = 8;
-    const radialSegs = 40;
+    const rows = 9;
+    const radialSegs = 44;
     const positions: number[] = [];
     const uvs: number[] = [];
     const indices: number[] = [];
 
+    const waistSl = m && m.torsoSlices.length >= 2
+      ? sampleExternalTorsoSlice(m.torsoSlices, m.hipsPos.y + yStart)
+      : null;
+    const hipSl = m && m.torsoSlices.length >= 2
+      ? sampleExternalTorsoSlice(m.torsoSlices, m.hipsPos.y - 0.035)
+      : null;
+    const prevR = new Float32Array(radialSegs + 1);
+
     for (let i = 0; i <= rows; i++) {
       const v = i / rows;
       const y = yStart - v * dropLen;
-      const pleatAmp = 0.010 * v;
-      if (m && m.torsoSlices.length >= 2) {
+      const pleatAmp = 0.011 * v;
+      if (m && m.torsoSlices.length >= 2 && waistSl && hipSl) {
         const sl = sampleExternalTorsoSlice(m.torsoSlices, m.hipsPos.y + y);
-        const dx = sl.cx - m.hipsPos.x;
-        const dz = sl.cz - m.hipsPos.z;
-        const flare = 1.04 + v * 0.56;
+        const dx = THREE.MathUtils.lerp(waistSl.cx, sl.cx, 0.45) - m.hipsPos.x;
+        const dz = THREE.MathUtils.lerp(waistSl.cz, sl.cz, 0.45) - m.hipsPos.z;
+        const flare = 1.04 + v * 0.54;
         for (let j = 0; j <= radialSegs; j++) {
           const u = j / radialSegs;
           const a = u * Math.PI * 2;
-          const pleat = Math.sin(a * 14) * pleatAmp;
-          const r = (sl.radiusAt(a) + 0.015) * flare + pleat;
+          const wR = waistSl.radiusAt(a) + 0.015;
+          const hR = Math.max(wR, hipSl.radiusAt(a) + 0.016);
+          const smoothBaseR = THREE.MathUtils.lerp(wR, hR, THREE.MathUtils.smoothstep(v, 0, 0.42));
+          const pleat = Math.abs(Math.sin(a * 14)) * pleatAmp;
+          const lateralThighSpread = v * 0.056 * Math.abs(Math.cos(a));
+          const rawR = smoothBaseR * flare + pleat + lateralThighSpread;
+          const r = i === 0 ? rawR : Math.max(prevR[j] + 0.002, rawR);
+          prevR[j] = r;
           positions.push(dx + Math.cos(a) * r, y, dz + Math.sin(a) * r);
           uvs.push(u, v);
         }
       } else {
-        const flare = 1.06 + v * 0.58;
+        const flare = 1.08 + v * 0.58;
         for (let j = 0; j <= radialSegs; j++) {
           const u = j / radialSegs;
           const a = u * Math.PI * 2;
-          const pleat = 1 + Math.sin(a * 14) * 0.055 * v;
+          const pleat = 1 + Math.abs(Math.sin(a * 14)) * 0.06 * v;
           positions.push(
             Math.cos(a) * hipEnv.rx * flare * pleat,
             y,
@@ -1763,7 +2024,7 @@ export function buildOutfitGroups(options: {
     const mode = resolveSleeveMode(defaultRolled);
     if (mode === 'sleeveless') return;
 
-    const sMatDouble = (sMat as THREE.MeshStandardMaterial).clone();
+    const sMatDouble = (sMat as THREE.MeshPhysicalMaterial).clone();
     sMatDouble.side = THREE.DoubleSide;
 
     const isF = gender === 'female';
@@ -1774,14 +2035,15 @@ export function buildOutfitGroups(options: {
     const shoulderPullX = (fit.shoulderWidth - 1) * 0.034;
 
     if (m && m.torsoSlices.length >= 2) {
-      const lBaseR = THREE.MathUtils.clamp((m.limbs.leftUpperArm?.radii[0] ?? 0.056) + 0.013, 0.050, 0.080);
-      const rBaseR = THREE.MathUtils.clamp((m.limbs.rightUpperArm?.radii[0] ?? 0.056) + 0.013, 0.050, 0.080);
+      const armClrYoke = Math.min(shellClr, 0.011);
+      const lBaseR = THREE.MathUtils.clamp((m.limbs.leftUpperArm?.radii[0] ?? 0.048) + armClrYoke, 0.046, 0.068);
+      const rBaseR = THREE.MathUtils.clamp((m.limbs.rightUpperArm?.radii[0] ?? 0.048) + armClrYoke, 0.046, 0.068);
       for (const [sideSign, rArm] of [
         [1, lBaseR],
         [-1, rBaseR],
       ] as [1 | -1, number][]) {
         const yokeMesh = new THREE.Mesh(
-          createShoulderYokeGeometry(m, sideSign, rArm, shellClr),
+          createShoulderYokeGeometry(m, sideSign, rArm, armClrYoke),
           sMatDouble,
         );
         yokeMesh.castShadow = true;
@@ -1802,41 +2064,48 @@ export function buildOutfitGroups(options: {
 
     for (const [upperG, lowerG, side, upperProf, lowerProf] of armConfigs) {
       const xOff = m ? 0 : side * shoulderPullX;
-      const armClr = shellClr + 0.002;
+      const armClr = Math.min(shellClr, 0.010);
       const armR = upperProf
-        ? THREE.MathUtils.clamp(upperProf.radii[0] + armClr, 0.048, 0.082)
+        ? THREE.MathUtils.clamp(upperProf.radii[0] + armClr, 0.046, 0.066)
         : defaultArmR;
       const elbowR = upperProf
-        ? THREE.MathUtils.clamp(upperProf.radii[upperProf.radii.length - 1] + armClr * 0.9, 0.040, 0.070)
+        ? THREE.MathUtils.clamp(upperProf.radii[upperProf.radii.length - 1] + armClr * 0.9, 0.038, 0.056)
         : armR * 0.89;
       const foreR = lowerProf
-        ? THREE.MathUtils.clamp(lowerProf.radii[lowerProf.radii.length - 1] * 1.04 + armClr * 0.65, 0.032, 0.056)
+        ? THREE.MathUtils.clamp(lowerProf.radii[lowerProf.radii.length - 1] + armClr * 0.75, 0.031, 0.048)
         : defaultForeR * 0.78;
       const upperLenFull = upperProf?.length ?? 0.255;
       const foreLen = lowerProf?.length ?? 0.225;
 
       const uOff0 = upperProf?.localOffsets?.[0] ?? [0, 0, 0];
       const uOffMid = upperProf?.localOffsets?.[2] ?? uOff0;
-      const deltoidCap = new THREE.Mesh(new THREE.SphereGeometry(armR * 1.05, 18, 14), sMatDouble);
-      deltoidCap.scale.set(1.16, 1.15, 1.12);
-      deltoidCap.position.set(xOff + uOff0[0] - side * 0.010, uOff0[1] + 0.012, uOff0[2]);
+      const deltoidCap = new THREE.Mesh(new THREE.SphereGeometry(armR * 1.11, 18, 14), sMatDouble);
+      deltoidCap.scale.set(1.06, 1.00, 1.16);
+      deltoidCap.position.set(xOff + uOff0[0] - side * 0.005, uOff0[1] + 0.004, uOff0[2] - 0.006);
       deltoidCap.castShadow = true;
       upperG.add(deltoidCap);
+
+      // Subtle underarm axillary gusset sealing front/under-armpit crease during high raised-arm poses
+      const underarmGusset = new THREE.Mesh(new THREE.SphereGeometry(armR * 0.88, 14, 12), sMatDouble);
+      underarmGusset.scale.set(1.05, 0.92, 1.08);
+      underarmGusset.position.set(xOff + uOff0[0] - side * 0.022, uOff0[1] - 0.014, uOff0[2] + 0.004);
+      upperG.add(underarmGusset);
 
       const rolledUp = mode === 'rolled';
       const upperLen = rolledUp ? upperLenFull * 0.76 : upperLenFull;
 
       if (upperProf?.localOffsets && upperProf.radii.length >= 3) {
-        const rawRadii = rolledUp ? upperProf.radii.slice(0, 4) : [...upperProf.radii];
-        const usedRadii = rawRadii.map((r, idx) => (idx === 0 ? r * 1.02 : r));
+        const slicedRadii = rolledUp ? upperProf.radii.slice(0, 4) : [...upperProf.radii];
+        // Extra deltoid-end radial margin so rear/outer deltoid skin never pokes out during arm swing
+        const rawRadii = slicedRadii.map((r, idx) => r + (idx === 0 ? 0.012 : idx === 1 ? 0.007 : 0));
         const usedOffs = rolledUp ? upperProf.localOffsets.slice(0, 4) : upperProf.localOffsets;
         const tubeGeom = createTaperedLimbTube(
-          usedRadii,
+          rawRadii,
           upperLen,
           armClr,
-          1.03,
+          1.0,
           22,
-          0.014,
+          0.016,
           usedOffs,
         );
         const upperTube = new THREE.Mesh(tubeGeom, sMatDouble);
@@ -1844,7 +2113,7 @@ export function buildOutfitGroups(options: {
         upperG.add(upperTube);
       } else {
         const upperTube = new THREE.Mesh(
-          new THREE.CylinderGeometry(armR * 1.04, elbowR, upperLen, 22),
+          new THREE.CylinderGeometry(armR, elbowR, upperLen, 22),
           sMatDouble,
         );
         upperTube.position.set(xOff + uOffMid[0], -upperLen * 0.5, uOffMid[2]);
@@ -1854,14 +2123,14 @@ export function buildOutfitGroups(options: {
 
       if (rolledUp) {
         const cuffOff = upperProf?.localOffsets?.[3] ?? uOffMid;
-        const rollCuff = new THREE.Mesh(new THREE.TorusGeometry(elbowR * 1.04, 0.005, 8, 22), sMat);
+        const rollCuff = new THREE.Mesh(new THREE.TorusGeometry(elbowR, 0.0045, 8, 22), sMat);
         rollCuff.rotation.x = Math.PI / 2;
         rollCuff.position.set(xOff + cuffOff[0], -upperLen, cuffOff[2]);
         upperG.add(rollCuff);
       } else {
         const fOff0 = lowerProf?.localOffsets?.[0] ?? [0, 0, 0];
         const fOffEnd = lowerProf?.localOffsets?.[lowerProf.localOffsets.length - 1] ?? [0, 0, 0];
-        const elbowJoint = new THREE.Mesh(new THREE.SphereGeometry(elbowR * 1.02, 16, 12), sMatDouble);
+        const elbowJoint = new THREE.Mesh(new THREE.SphereGeometry(elbowR * 0.96, 16, 12), sMatDouble);
         elbowJoint.position.set(xOff + fOff0[0], fOff0[1], fOff0[2]);
         lowerG.add(elbowJoint);
 
@@ -1869,10 +2138,10 @@ export function buildOutfitGroups(options: {
           const foreGeom = createTaperedLimbTube(
             lowerProf.radii,
             foreLen * 0.95,
-            armClr * 0.72,
-            1.05,
+            armClr * 0.80,
+            1.0,
             20,
-            0.006,
+            0.004,
             lowerProf.localOffsets,
           );
           const foreTube = new THREE.Mesh(foreGeom, sMatDouble);
@@ -1888,7 +2157,7 @@ export function buildOutfitGroups(options: {
           lowerG.add(foreTube);
         }
 
-        const wristCuff = new THREE.Mesh(new THREE.TorusGeometry(foreR, 0.0038, 8, 20), accentMat);
+        const wristCuff = new THREE.Mesh(new THREE.TorusGeometry(foreR, 0.0036, 8, 20), accentMat);
         wristCuff.rotation.x = Math.PI / 2;
         wristCuff.position.set(xOff + fOffEnd[0], -foreLen * 0.94, fOffEnd[2]);
         lowerG.add(wristCuff);
@@ -1968,34 +2237,34 @@ export function buildOutfitGroups(options: {
   const addOpenCollarLapels = (lMat: THREE.Material) => {
     const lapelShape = new THREE.Shape();
     lapelShape.moveTo(0, 0);
-    lapelShape.lineTo(0.036, 0.014);
-    lapelShape.lineTo(0.020, 0.076);
-    lapelShape.lineTo(-0.006, 0.060);
+    lapelShape.lineTo(0.032, 0.012);
+    lapelShape.lineTo(0.016, 0.062);
+    lapelShape.lineTo(-0.005, 0.050);
     lapelShape.closePath();
 
     const lapelGeom = new THREE.ExtrudeGeometry(lapelShape, {
       depth: 0.004,
       bevelEnabled: true,
       bevelSegments: 2,
-      bevelSize: 0.0015,
-      bevelThickness: 0.0015,
+      bevelSize: 0.0014,
+      bevelThickness: 0.0014,
     });
 
-    const collarEnv = chestAt(0.056, 0.012);
+    const collarEnv = chestAt(0.066, 0.012);
     for (const side of [-1, 1]) {
       const lapel = new THREE.Mesh(lapelGeom, lMat);
-      lapel.position.set(collarEnv.x + side * 0.024, collarEnv.y - 0.018, collarEnv.z + collarEnv.rzF * 0.85);
+      lapel.position.set(collarEnv.x + side * 0.022, collarEnv.y - 0.022, collarEnv.z + collarEnv.rzF * 0.85);
       lapel.scale.set(side, 1, 1);
       lapel.rotation.set(-0.26, side * 0.42, side * -0.18);
       chest.add(lapel);
     }
 
-    const neckBackEnv = chestAt(-0.004, 0.010);
+    const neckBackEnv = chestAt(0.012, 0.012);
     const backCollar = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.062, 0.070, 0.030, 22, 1, true, Math.PI * 0.52, Math.PI * 0.96),
+      new THREE.CylinderGeometry(0.064, 0.072, 0.022, 22, 1, true, Math.PI * 0.56, Math.PI * 0.88),
       lMat,
     );
-    backCollar.position.set(neckBackEnv.x, neckBackEnv.y, neckBackEnv.z - 0.006);
+    backCollar.position.set(neckBackEnv.x, neckBackEnv.y, neckBackEnv.z - 0.008);
     chest.add(backCollar);
   };
 
@@ -2033,7 +2302,7 @@ export function buildOutfitGroups(options: {
         top.castShadow = true;
         chest.add(top);
 
-        const cEnv = chestAt(0.012, baseClr + 0.004);
+        const cEnv = chestAt(0.014, baseClr + 0.004);
         const collarTrim = new THREE.Mesh(new THREE.TorusGeometry(0.064, 0.008, 12, 24, Math.PI * 1.45), accentMat);
         collarTrim.position.set(cEnv.x, cEnv.y, cEnv.z + cEnv.rzF * 0.14);
         collarTrim.rotation.set(Math.PI / 2 + 0.3, 0, Math.PI * 0.28);
@@ -2045,7 +2314,7 @@ export function buildOutfitGroups(options: {
         const lowerRobe = createFlowingFlaredHem({
           fit,
           gender,
-          yStart: 0.04,
+          yStart: 0.030,
           dropLen: 0.38,
           flareTop: 1.04,
           flareBot: 1.44,
@@ -2057,15 +2326,15 @@ export function buildOutfitGroups(options: {
       case 2: {
         // 2: سترة سايبر — fitted cyber jacket + high collar
         const jacket = new THREE.Mesh(
-          createTorsoGarmentShell({ gender, fit, yBottom: -0.21, yTop: topYRel + 0.002, clearance: baseClr + 0.002 }),
+          createTorsoGarmentShell({ gender, fit, yBottom: -0.21, yTop: topYRel, clearance: baseClr + 0.002 }),
           leatherMat,
         );
         jacket.castShadow = true;
         chest.add(jacket);
 
-        const hcEnv = chestAt(-0.012, baseClr + 0.004);
+        const hcEnv = chestAt(0.004, baseClr + 0.005);
         const highCollar = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.072, 0.070, 0.056, 24, 1, true, Math.PI * 0.35, Math.PI * 1.3),
+          new THREE.CylinderGeometry(0.070, 0.070, 0.038, 24, 1, true, Math.PI * 0.38, Math.PI * 1.24),
           accentMat,
         );
         highCollar.position.set(hcEnv.x, hcEnv.y, hcEnv.z - 0.008);
@@ -2104,7 +2373,7 @@ export function buildOutfitGroups(options: {
         const robeSkirt = createFlowingFlaredHem({
           fit,
           gender,
-          yStart: 0.04,
+          yStart: 0.030,
           dropLen: 0.42,
           flareTop: 1.05,
           flareBot: 1.50,
@@ -2126,7 +2395,7 @@ export function buildOutfitGroups(options: {
             gender,
             fit,
             yBottom: -0.21,
-            yTop: topYRel + 0.002,
+            yTop: topYRel,
             clearance: baseClr + 0.006,
             openVNeck: true,
             vNeckDepth: 0.095,
@@ -2137,8 +2406,8 @@ export function buildOutfitGroups(options: {
         chest.add(blazer);
         addOpenCollarLapels(mainDoubleMat);
 
-        const tieEnv = chestAt(0.088, baseClr + 0.008);
-        const tie = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.135, 0.006), accentMat);
+        const tieEnv = chestAt(0.090, baseClr + 0.008);
+        const tie = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.132, 0.006), accentMat);
         tie.position.set(tieEnv.x, tieEnv.y, tieEnv.z + tieEnv.rzF + 0.004);
         chest.add(tie);
 
@@ -2159,7 +2428,7 @@ export function buildOutfitGroups(options: {
             gender,
             fit,
             yBottom: -0.21,
-            yTop: topYRel + 0.003,
+            yTop: topYRel,
             clearance: baseClr + 0.007,
             openVNeck: true,
             vNeckDepth: 0.092,
@@ -2169,9 +2438,9 @@ export function buildOutfitGroups(options: {
         coatTop.castShadow = true;
         chest.add(coatTop);
 
-        const rcEnv = chestAt(-0.022, baseClr + 0.005);
+        const rcEnv = chestAt(0.004, baseClr + 0.005);
         const royalCollar = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.112, 0.076, 0.095, 28, 1, true, Math.PI * 0.24, Math.PI * 1.52),
+          new THREE.CylinderGeometry(0.096, 0.074, 0.062, 28, 1, true, Math.PI * 0.28, Math.PI * 1.44),
           mainDoubleMat,
         );
         royalCollar.scale.set(1.02, 1, 0.80);
@@ -2192,7 +2461,7 @@ export function buildOutfitGroups(options: {
         const coatTail = createFlowingCoatTail({
           fit,
           gender,
-          yStart: 0.04,
+          yStart: 0.030,
           dropLen: 0.44,
           flareTop: pantsStyle === 'relaxed' || pantsStyle === 'cargo' ? 1.11 : 1.07,
           flareBot: pantsStyle === 'relaxed' || pantsStyle === 'cargo' ? 1.46 : 1.40,
@@ -2205,14 +2474,14 @@ export function buildOutfitGroups(options: {
       case 6: {
         // 6: هودي شوارع — snug cowl hood around neck + drawstrings
         const hoodie = new THREE.Mesh(
-          createTorsoGarmentShell({ gender, fit, yBottom: -0.21, yTop: topYRel + 0.003, clearance: baseClr + 0.004 }),
+          createTorsoGarmentShell({ gender, fit, yBottom: -0.21, yTop: topYRel, clearance: baseClr + 0.004 }),
           mainDoubleMat,
         );
         hoodie.castShadow = true;
         chest.add(hoodie);
 
-        const hEnv = chestAt(-0.004, baseClr);
-        const hood = new THREE.Mesh(new THREE.TorusGeometry(0.076, 0.022, 14, 24), mainMat);
+        const hEnv = chestAt(0.008, baseClr);
+        const hood = new THREE.Mesh(new THREE.TorusGeometry(0.074, 0.020, 14, 24), mainMat);
         hood.position.set(hEnv.x, hEnv.y, hEnv.z - 0.016);
         hood.rotation.x = Math.PI / 2 - 0.35;
         chest.add(hood);
@@ -2257,7 +2526,7 @@ export function buildOutfitGroups(options: {
         const drape = createFlowingFlaredHem({
           fit,
           gender,
-          yStart: 0.04,
+          yStart: 0.030,
           dropLen: 0.26,
           flareTop: 1.03,
           flareBot: 1.36,
@@ -2267,33 +2536,429 @@ export function buildOutfitGroups(options: {
         break;
       }
       case 8: {
-        // 8: عباءة النجوم — dark tunic + upper shoulder mantle + rear flowing cape
+        // 8: عباءة النجوم — dark tunic + tailored shoulder mantle + rear flowing cape
         const tunic = new THREE.Mesh(
           createTorsoGarmentShell({ gender, fit, yBottom: -0.21, yTop: topYRel, clearance: baseClr + 0.002 }),
           leatherMat,
         );
         chest.add(tunic);
 
-        const mantleEnv = chestAt(0.075, baseClr + 0.005);
+        const mantleEnv = chestAt(0.036, baseClr + 0.006);
         const mantle = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.082, 0.19 * fit.shoulderWidth, 0.18, 30, 1, true),
+          new THREE.CylinderGeometry(0.078, Math.max(0.145, mantleEnv.rx * 1.15), 0.11, 28, 1, true, Math.PI * 0.35, Math.PI * 1.3),
           mainDoubleMat,
         );
-        mantle.scale.set(1.04, 1, 0.78);
-        mantle.position.set(mantleEnv.x, mantleEnv.y, mantleEnv.z - 0.006);
+        mantle.scale.set(1.02, 1, 0.80);
+        mantle.position.set(mantleEnv.x, mantleEnv.y - 0.014, mantleEnv.z - 0.010);
         chest.add(mantle);
 
         const flowingCape = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.110, 0.195, 0.68, 26, 1, true, Math.PI * 0.55, Math.PI * 0.9),
+          new THREE.CylinderGeometry(0.105, 0.190, 0.66, 26, 1, true, Math.PI * 0.55, Math.PI * 0.9),
           mainDoubleMat,
         );
         flowingCape.name = 'CustomFlowingCloth';
-        flowingCape.position.set(mantleEnv.x, mantleEnv.y - 0.25, mantleEnv.z - 0.11);
+        flowingCape.position.set(mantleEnv.x, mantleEnv.y - 0.28, mantleEnv.z - 0.10);
         flowingCape.rotation.x = 0.08;
         chest.add(flowingCape);
 
         addSleeves(leatherMat, true, baseClr + 0.002);
         if (showHarness) addFlatHarness(baseClr + 0.002);
+        break;
+      }
+      case 10: {
+        // 10: درع الفارس الفضي (Silver Knight Asymmetric Armor + Fur Mantle + Steel Pauldron + Gold Star + Harness)
+        const steelMat = createMetalMat(outfitColor, 0.23, 0.88, true);
+        const darkUnderMat = createMat('#1c1b23', 0.62, 0.06, true);
+        const furMat = createFurMat('#4c4752', true);
+        const harnessStrapMat = createLeatherMat('#281e22', 0.40, true);
+
+        // Single clean brushed steel cuirass up to collarbones (zero overlapping inner torso clipping!)
+        const cuirass = new THREE.Mesh(
+          createTorsoGarmentShell({
+            gender,
+            fit,
+            yBottom: -0.20,
+            yTop: topYRel - 0.002,
+            clearance: baseClr + 0.004,
+            openVNeck: true,
+            vNeckDepth: 0.022,
+          }),
+          steelMat,
+        );
+        cuirass.castShadow = true;
+        chest.add(cuirass);
+
+        // Dark undershirt turtleneck + sculpted steel gorget rim covering neck base cleanly
+        const neckRimEnv = chestAt(0.004, baseClr + 0.005);
+        const underNeck = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.056, 0.068, 0.036, 22),
+          darkUnderMat,
+        );
+        underNeck.position.set(neckRimEnv.x, neckRimEnv.y + 0.008, neckRimEnv.z);
+        chest.add(underNeck);
+
+        const gorget = new THREE.Mesh(
+          new THREE.TorusGeometry(Math.max(0.064, neckRimEnv.rx * 0.66), 0.007, 10, 26),
+          steelMat,
+        );
+        gorget.rotation.x = Math.PI / 2 + 0.14;
+        gorget.position.set(neckRimEnv.x, neckRimEnv.y - 0.006, neckRimEnv.z + 0.004);
+        chest.add(gorget);
+
+        // Center-right chest faceted 6-point Gold Star medallion
+        const starShape = new THREE.Shape();
+        const starPts = 6;
+        const rOut = 0.033;
+        const rIn = 0.014;
+        for (let sp = 0; sp < starPts * 2; sp++) {
+          const ang = (sp / (starPts * 2)) * Math.PI * 2 - Math.PI / 2;
+          const r = sp % 2 === 0 ? rOut : rIn;
+          const sx = Math.cos(ang) * r;
+          const sy = Math.sin(ang) * r;
+          if (sp === 0) starShape.moveTo(sx, sy);
+          else starShape.lineTo(sx, sy);
+        }
+        starShape.closePath();
+        const starGeom = new THREE.ExtrudeGeometry(starShape, {
+          depth: 0.009,
+          bevelEnabled: true,
+          bevelSegments: 2,
+          bevelSize: 0.003,
+          bevelThickness: 0.0035,
+        });
+        const starEnv = chestAt(0.088, baseClr + 0.012);
+        const starMesh = new THREE.Mesh(starGeom, accentMat);
+        starMesh.position.set(starEnv.x - 0.016, starEnv.y, starEnv.z + starEnv.rzF + 0.004);
+        starMesh.rotation.set(-0.08, -0.14, 0.12);
+        starMesh.castShadow = true;
+        chest.add(starMesh);
+
+        // Gold split-shield chest plate on anatomical LEFT pectoral (+X) under straps
+        const crestShape = new THREE.Shape();
+        crestShape.moveTo(-0.020, 0.022);
+        crestShape.lineTo(-0.005, 0.008);
+        crestShape.lineTo(0.009, 0.022);
+        crestShape.lineTo(0.022, 0.002);
+        crestShape.lineTo(0.002, -0.025);
+        crestShape.lineTo(-0.022, 0.002);
+        crestShape.closePath();
+        const crestGeom = new THREE.ExtrudeGeometry(crestShape, {
+          depth: 0.004,
+          bevelEnabled: true,
+          bevelSegments: 1,
+          bevelSize: 0.0012,
+          bevelThickness: 0.0012,
+        });
+        const crestMesh = new THREE.Mesh(crestGeom, accentMat);
+        crestMesh.position.set(starEnv.x + 0.056, starEnv.y - 0.006, starEnv.z + starEnv.rzF * 0.90 + 0.005);
+        crestMesh.rotation.set(-0.06, 0.36, 0);
+        chest.add(crestMesh);
+
+        // Dual diagonal leather chest straps running cleanly OVER steel cuirass to left fur mantle
+        const shLPos = chestAt(0.042, baseClr + 0.018);
+        const midChestPos = chestAt(0.086, baseClr + 0.018);
+        const lowSidePos = chestAt(0.118, baseClr + 0.018);
+        chest.add(
+          new THREE.Mesh(
+            createFlatRibbonCurveGeometry(
+              [
+                [starEnv.x - 0.010, starEnv.y + 0.006, starEnv.z + starEnv.rzF + 0.009],
+                [midChestPos.x + 0.050, midChestPos.y + 0.018, midChestPos.z + midChestPos.rzF * 0.96 + 0.005],
+                [shLPos.x + shLPos.rx * 0.88, shLPos.y + 0.016, shLPos.z + shLPos.rzF * 0.58],
+                [shLPos.x + shLPos.rx * 0.82, shLPos.y + 0.014, shLPos.z - shLPos.rzB * 0.70],
+              ],
+              0.0085,
+              0.0026,
+            ),
+            harnessStrapMat,
+          ),
+        );
+        chest.add(
+          new THREE.Mesh(
+            createFlatRibbonCurveGeometry(
+              [
+                [starEnv.x - 0.010, starEnv.y - 0.006, starEnv.z + starEnv.rzF + 0.009],
+                [lowSidePos.x + 0.066, lowSidePos.y + 0.010, lowSidePos.z + lowSidePos.rzF * 0.92 + 0.005],
+                [lowSidePos.x + lowSidePos.rx * 0.98, lowSidePos.y + 0.018, lowSidePos.z - 0.010],
+                [lowSidePos.x + lowSidePos.rx * 0.74, lowSidePos.y + 0.014, lowSidePos.z - lowSidePos.rzB * 0.84],
+              ],
+              0.0085,
+              0.0026,
+            ),
+            harnessStrapMat,
+          ),
+        );
+
+        // Anatomical LEFT shoulder (+X): plush sculpted multi-tuft fur mantle hugging collarbone & deltoid
+        const lShSlices = m?.shoulderSlices?.left;
+        const lShX = m
+          ? Math.abs((m.leftShoulderPos?.x ?? 0.16) - m.chestPos.x)
+          : (gender === 'female' ? 0.118 : 0.132) * fit.shoulderWidth;
+        const lShY = m
+          ? (m.leftShoulderPos?.y ?? m.neckPos.y - 0.09) - m.chestPos.y + 0.022
+          : 0.140;
+        const lShZ = m ? (m.leftShoulderPos?.z ?? m.chestPos.z) - m.chestPos.z : 0;
+
+        for (let fi = 0; fi < 9; fi++) {
+          const t = fi / 8;
+          const slF = lShSlices?.[Math.min(lShSlices.length - 1, Math.floor(t * (lShSlices.length - 1)))];
+          const px = slF ? slF.x - m!.chestPos.x : THREE.MathUtils.lerp(0.056, lShX + 0.020, t);
+          const py = slF ? slF.cy - m!.chestPos.y + slF.ry * 0.78 : lShY + 0.016 - t * 0.018;
+          const pz = slF ? slF.cz - m!.chestPos.z : lShZ;
+          const tuft = new THREE.Mesh(new THREE.ConeGeometry(0.032 - t * 0.004, 0.064, 9), furMat);
+          tuft.position.set(px, py, pz + Math.sin(t * Math.PI * 1.4) * 0.018);
+          tuft.rotation.set(0.24 + (fi % 2) * 0.30, t * 0.5, -0.58 - t * 0.45);
+          tuft.scale.set(1.12, 1.05, 1.24);
+          tuft.castShadow = true;
+          chest.add(tuft);
+        }
+        const mantleCore = new THREE.Mesh(new THREE.SphereGeometry(0.056, 16, 12), furMat);
+        mantleCore.scale.set(1.42, 0.68, 1.24);
+        mantleCore.position.set(lShX * 0.78, lShY + 0.008, lShZ - 0.002);
+        mantleCore.rotation.z = -0.22;
+        mantleCore.castShadow = true;
+        chest.add(mantleCore);
+
+        const lArmFurProf = m?.limbs.leftUpperArm;
+        const lArmOff = lArmFurProf?.localOffsets?.[0] ?? [0, 0, 0];
+        for (let k = 0; k < 8; k++) {
+          const ang = (k / 8) * Math.PI * 2;
+          const armTuft = new THREE.Mesh(new THREE.ConeGeometry(0.030, 0.064, 8), furMat);
+          armTuft.position.set(
+            lArmOff[0] + Math.cos(ang) * 0.028 + 0.005,
+            lArmOff[1] + 0.012 - (k % 2) * 0.010,
+            lArmOff[2] + Math.sin(ang) * 0.032 - 0.008,
+          );
+          armTuft.rotation.set(Math.sin(ang) * 0.48, ang, -0.78);
+          armTuft.castShadow = true;
+          leftArm.add(armTuft);
+        }
+        // Dedicated rear-shoulder mantle tufts sealing shoulder-blade seam in back view
+        for (const rOffX of [0.065, 0.115]) {
+          const rearTuft = new THREE.Mesh(new THREE.ConeGeometry(0.030, 0.062, 8), furMat);
+          rearTuft.position.set(rOffX, lShY - 0.004, lShZ - 0.034);
+          rearTuft.rotation.set(-0.62, 0.25, -0.58);
+          rearTuft.castShadow = true;
+          chest.add(rearTuft);
+        }
+
+        // Anatomical RIGHT shoulder (-X): snug curved Silver Steel Pauldron + under-pauldron fur tufts
+        const rArmProf = m?.limbs.rightUpperArm;
+        const rArmOff = rArmProf?.localOffsets?.[0] ?? [0, 0, 0];
+        const rArmR = rArmProf ? THREE.MathUtils.clamp(rArmProf.radii[0] + 0.014, 0.052, 0.074) : 0.058;
+        const pauldronShell = new THREE.Mesh(
+          new THREE.SphereGeometry(rArmR * 1.32, 22, 16, 0, Math.PI * 2, 0, Math.PI * 0.52),
+          steelMat,
+        );
+        pauldronShell.scale.set(1.24, 0.96, 1.16);
+        pauldronShell.position.set(rArmOff[0] - 0.008, rArmOff[1] + 0.016, rArmOff[2]);
+        pauldronShell.rotation.z = 0.22;
+        pauldronShell.castShadow = true;
+        rightArm.add(pauldronShell);
+
+        const pauldronTrim = new THREE.Mesh(new THREE.TorusGeometry(rArmR * 1.24, 0.0048, 8, 24), accentMat);
+        pauldronTrim.scale.set(1.22, 1.12, 1);
+        pauldronTrim.rotation.set(Math.PI / 2, 0.22, 0);
+        pauldronTrim.position.set(rArmOff[0] - 0.010, rArmOff[1] + 0.002, rArmOff[2]);
+        rightArm.add(pauldronTrim);
+
+        for (let f = 0; f < 5; f++) {
+          const ang = (f / 5) * Math.PI * 2;
+          const underTuft = new THREE.Mesh(new THREE.ConeGeometry(0.020, 0.044, 8), furMat);
+          underTuft.position.set(
+            rArmOff[0] + Math.cos(ang) * (rArmR * 0.80) - 0.004,
+            rArmOff[1] - 0.020,
+            rArmOff[2] + Math.sin(ang) * (rArmR * 0.82),
+          );
+          underTuft.rotation.set(Math.sin(ang) * 0.40, ang, 2.75);
+          underTuft.castShadow = true;
+          rightArm.add(underTuft);
+        }
+
+        addSleeves(darkUnderMat, false, 0.017);
+
+        // Armored contoured forearm gauntlets on both lower arms (follows exact bone/mesh curvature cleanly!)
+        for (const [fGroup, lProf] of [
+          [leftForearm, m?.limbs.leftLowerArm],
+          [rightForearm, m?.limbs.rightLowerArm],
+        ] as [THREE.Group, LimbProfileSample | undefined][]) {
+          const foreLen = lProf?.length ?? 0.225;
+          const bracerLen = foreLen * 0.56;
+          if (lProf?.localOffsets && lProf.radii.length >= 3) {
+            const subRadii = lProf.radii.slice(2);
+            const subOffs = lProf.localOffsets.slice(2);
+            const bracerGeom = createTaperedLimbTube(
+              subRadii,
+              bracerLen,
+              0.014,
+              1.04,
+              20,
+              0.005,
+              subOffs,
+            );
+            const bracer = new THREE.Mesh(bracerGeom, steelMat);
+            bracer.position.set(0, -foreLen * 0.39, 0);
+            bracer.castShadow = true;
+            fGroup.add(bracer);
+          } else {
+            const midR = lProf ? THREE.MathUtils.clamp(lProf.radii[1] + 0.014, 0.040, 0.058) : 0.046;
+            const wristR = lProf ? THREE.MathUtils.clamp(lProf.radii[lProf.radii.length - 1] + 0.012, 0.036, 0.050) : 0.040;
+            const offEnd = lProf?.localOffsets?.[lProf.localOffsets.length - 1] ?? [0, 0, 0];
+            const bracer = new THREE.Mesh(new THREE.CylinderGeometry(midR, wristR, bracerLen, 18), steelMat);
+            bracer.position.set(offEnd[0], -foreLen * 0.62, offEnd[2]);
+            bracer.castShadow = true;
+            fGroup.add(bracer);
+          }
+        }
+
+        const tassets = createFlowingCoatTail({
+          fit,
+          gender,
+          yStart: 0.035,
+          dropLen: 0.25,
+          flareTop: 1.05,
+          flareBot: 1.24,
+          baseClr: Math.max(0.024, pantsStyle === 'relaxed' ? 0.032 : 0.024),
+          mat: steelMat,
+        });
+        hips.add(tassets);
+        break;
+      }
+      case 11: {
+        // 11: زي المهرج الملكي (Trickster Contoured 3D Diamond Capelet Collar + Mid-Neck Choker + Halter Straps)
+        const halterMat = createMat('#eef1f7', 0.42, 0.05, true);
+        const chokerMat = createLeatherMat('#14131a', 0.36, true);
+        const crimsonCollarMat = createMat(outfitColor === '#ffffff' ? '#b91c1c' : outfitColor, 0.44, 0.06, true);
+
+        // Bodice tucked smoothly right into capelet rim & sealing lateral armpits
+        const bodiceTop = topYRel - 0.020;
+        const bodice = new THREE.Mesh(
+          createTorsoGarmentShell({
+            gender,
+            fit,
+            yBottom: -0.135,
+            yTop: bodiceTop,
+            clearance: baseClr,
+          }),
+          crimsonCollarMat,
+        );
+        bodice.castShadow = true;
+        chest.add(bodice);
+
+        // Snug black lower-neck choker collar (safely below chin/jaw!)
+        const neckEnv = chestAt(0.008, baseClr);
+        const choker = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.045, 0.050, 0.018, 24),
+          chokerMat,
+        );
+        choker.position.set(neckEnv.x, neckEnv.y, neckEnv.z);
+        chest.add(choker);
+
+        // Thin light halter straps from neck choker down front & back to bodice top
+        const colEnv = chestAt(0.036, baseClr + 0.012);
+        for (const side of [-1, 1]) {
+          chest.add(
+            new THREE.Mesh(
+              createFlatRibbonCurveGeometry(
+                [
+                  [neckEnv.x + side * 0.025, neckEnv.y - 0.004, neckEnv.z + 0.039],
+                  [colEnv.x + side * 0.050, (neckEnv.y + colEnv.y) * 0.5, colEnv.z + colEnv.rzF * 0.90],
+                  [colEnv.x + side * 0.066, colEnv.y - 0.006, colEnv.z + colEnv.rzF * 0.90],
+                ],
+                0.0042,
+                0.0018,
+              ),
+              halterMat,
+            ),
+          );
+          chest.add(
+            new THREE.Mesh(
+              createFlatRibbonCurveGeometry(
+                [
+                  [neckEnv.x + side * 0.024, neckEnv.y - 0.004, neckEnv.z - 0.040],
+                  [colEnv.x + side * 0.048, (neckEnv.y + colEnv.y) * 0.5, colEnv.z - colEnv.rzB * 0.90],
+                  [colEnv.x + side * 0.062, colEnv.y - 0.006, colEnv.z - colEnv.rzB * 0.90],
+                ],
+                0.0042,
+                0.0018,
+              ),
+              halterMat,
+            ),
+          );
+        }
+
+        // Contoured 3D 12-point alternating crimson & white off-shoulder jester capelet collar with crisp bust stand-off!
+        const pointCount = 12;
+        const dropTop = 0.032;
+        const dropMid = 0.054;
+        const dropNotch = 0.076;
+        const dropTip = 0.114;
+        const ringPoint = (drop: number, ang: number, pad: number): [number, number, number] => {
+          const env = chestAt(drop, baseClr + pad);
+          const shoulderSlope = Math.abs(Math.cos(ang)) * 0.022;
+          if (m && m.torsoSlices.length >= 2) {
+            const wy = m.neckPos.y - 0.008 - drop;
+            const sl = sampleExternalTorsoSlice(m.torsoSlices, wy);
+            const r = sl.radiusAt(ang) + baseClr + pad + shoulderSlope;
+            return [
+              (sl.cx - m.chestPos.x) + Math.cos(ang) * r,
+              wy - m.chestPos.y,
+              (sl.cz - m.chestPos.z) + Math.sin(ang) * r,
+            ];
+          }
+          const rx = env.rx + pad + shoulderSlope;
+          const rz = Math.sin(ang) >= 0 ? env.rzF + pad : env.rzB + pad;
+          return [env.x + Math.cos(ang) * rx, env.y, env.z + Math.sin(ang) * rz];
+        };
+
+        const buildCapeletMaterialMesh = (targetIsWhite: boolean) => {
+          const pos: number[] = [];
+          const idx: number[] = [];
+          for (let p = 0; p < pointCount; p++) {
+            const isWhite = p % 2 === 1;
+            if (isWhite !== targetIsWhite) continue;
+            const a0 = (p / pointCount) * Math.PI * 2;
+            const aMid = ((p + 0.5) / pointCount) * Math.PI * 2;
+            const a1 = ((p + 1) / pointCount) * Math.PI * 2;
+
+            const t0 = ringPoint(dropTop, a0, 0.015);
+            const tMid = ringPoint(dropTop, aMid, 0.015);
+            const t1 = ringPoint(dropTop, a1, 0.015);
+            const m0 = ringPoint(dropMid, a0, 0.022);
+            const mMid = ringPoint(dropMid, aMid, 0.022);
+            const m1 = ringPoint(dropMid, a1, 0.022);
+            const n0 = ringPoint(dropNotch, a0, 0.028);
+            const n1 = ringPoint(dropNotch, a1, 0.028);
+            const tip = ringPoint(dropTip, aMid, 0.035);
+
+            const baseV = pos.length / 3;
+            pos.push(...t0, ...tMid, ...t1, ...m0, ...mMid, ...m1, ...n0, ...tip, ...n1);
+            // Subdivided 2-tier upper skirt + clean outward-draped diamond tip (never dips inside bust!)
+            idx.push(
+              baseV + 0, baseV + 3, baseV + 1,
+              baseV + 1, baseV + 3, baseV + 4,
+              baseV + 1, baseV + 4, baseV + 2,
+              baseV + 2, baseV + 4, baseV + 5,
+              baseV + 3, baseV + 6, baseV + 4,
+              baseV + 4, baseV + 6, baseV + 7,
+              baseV + 4, baseV + 7, baseV + 5,
+              baseV + 5, baseV + 7, baseV + 8,
+            );
+          }
+          const geom = new THREE.BufferGeometry();
+          geom.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+          geom.setIndex(idx);
+          geom.computeVertexNormals();
+          const mesh = new THREE.Mesh(geom, targetIsWhite ? innerWhiteMat : crimsonCollarMat);
+          mesh.castShadow = true;
+          chest.add(mesh);
+        };
+
+        buildCapeletMaterialMesh(false);
+        buildCapeletMaterialMesh(true);
+
+        addSleeves(crimsonCollarMat, sleeveStyle === 'auto', baseClr + 0.002);
+        if (showHarness) addFlatHarness(baseClr + 0.012);
         break;
       }
       case 9:
@@ -2317,6 +2982,20 @@ export function buildOutfitGroups(options: {
     }
   }
 
+  for (const partGroup of [
+    spine,
+    chest,
+    hips,
+    leftArm,
+    rightArm,
+    leftForearm,
+    rightForearm,
+    leftThigh,
+    rightThigh,
+  ]) {
+    mergeGroupMeshesByMaterial(partGroup);
+  }
+
   return {
     spine,
     chest,
@@ -2336,10 +3015,16 @@ export interface AccessoryAttachments {
 }
 
 /**
- * Builds sleek fitted Glasses, Hat, Headphones (head bone) and tailored cloth Scarf (neck/chest bone)
+ * Builds sleek fitted Glasses, Hat, Headphones, Earrings (head bone) and tailored cloth Scarf (neck/chest bone)
  */
 export function buildAccessoryGroups(
-  accessories: { glasses: boolean; hat: boolean; headphones: boolean; scarf: boolean },
+  accessories: {
+    glasses: boolean;
+    hat: boolean;
+    headphones: boolean;
+    scarf: boolean;
+    earrings?: boolean;
+  },
   accentColor: string,
   neckYRel = 0.168,
 ): AccessoryAttachments {
@@ -2348,8 +3033,8 @@ export function buildAccessoryGroups(
   const neckAccessories = new THREE.Group();
   neckAccessories.name = 'CustomNeckAccessories';
 
-  const goldMat = createMat(accentColor, 0.22, 0.85);
-  const darkSoftMat = createMat('#1b1b28', 0.58, 0.12);
+  const goldMat = createMetalMat(accentColor, 0.22, 0.88);
+  const darkSoftMat = createMat('#1b1b28', 0.54, 0.12, false, false);
 
   if (accessories.glasses) {
     const glasses = new THREE.Group();
@@ -2384,7 +3069,7 @@ export function buildAccessoryGroups(
 
   if (accessories.hat) {
     const hat = new THREE.Group();
-    const hatMat = createMat('#191825', 0.52, 0.14);
+    const hatMat = createLeatherMat('#191825', 0.48);
 
     const crown = new THREE.Mesh(new THREE.CylinderGeometry(0.088, 0.104, 0.068, 28), hatMat);
     crown.scale.set(0.98, 1, 1.08);
@@ -2430,6 +3115,44 @@ export function buildAccessoryGroups(
     headAccessories.add(hp);
   }
 
+  if (accessories.earrings) {
+    const earringsMat = createMetalMat('#161621', 0.22, 0.85, true);
+    const kiteShape = new THREE.Shape();
+    kiteShape.moveTo(0, 0.014);
+    kiteShape.lineTo(0.0085, 0);
+    kiteShape.lineTo(0, -0.015);
+    kiteShape.lineTo(-0.0085, 0);
+    kiteShape.closePath();
+
+    const innerHole = new THREE.Path();
+    innerHole.moveTo(0, 0.0075);
+    innerHole.lineTo(-0.004, 0);
+    innerHole.lineTo(0, -0.0085);
+    innerHole.lineTo(0.004, 0);
+    innerHole.closePath();
+    kiteShape.holes.push(innerHole);
+
+    const dropGeom = new THREE.ExtrudeGeometry(kiteShape, {
+      depth: 0.0024,
+      bevelEnabled: true,
+      bevelSegments: 1,
+      bevelSize: 0.0008,
+      bevelThickness: 0.0008,
+    });
+
+    for (const side of [-1, 1]) {
+      const stud = new THREE.Mesh(new THREE.SphereGeometry(0.0032, 10, 8), earringsMat);
+      stud.position.set(side * 0.087, 0.084, -0.008);
+      headAccessories.add(stud);
+
+      const drop = new THREE.Mesh(dropGeom, earringsMat);
+      drop.position.set(side * 0.090, 0.064, -0.006);
+      drop.rotation.set(0.08, side * 0.48, side * -0.10);
+      drop.castShadow = true;
+      headAccessories.add(drop);
+    }
+  }
+
   if (accessories.scarf) {
     const scarf = new THREE.Group();
     const scarfMat = createMat(accentColor, 0.72, 0.04, true);
@@ -2463,6 +3186,9 @@ export function buildAccessoryGroups(
 
     neckAccessories.add(scarf);
   }
+
+  mergeGroupMeshesByMaterial(headAccessories);
+  mergeGroupMeshesByMaterial(neckAccessories);
 
   return { headAccessories, neckAccessories };
 }

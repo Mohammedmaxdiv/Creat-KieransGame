@@ -23,12 +23,14 @@ import {
   Hand,
   Accessibility,
   Globe,
+  Gem,
 } from 'lucide-react';
 import {
   ACCENT_COLORS,
   BANGS_STYLES,
   BODY_PRESETS,
   BROW_EXPRESSIONS,
+  CHARACTER_PRESETS,
   EYE_COLORS,
   EYE_EXPRESSIONS,
   FACE_SHAPES,
@@ -46,6 +48,7 @@ import {
   SLEEVE_STYLES,
 } from '../data/catalogs';
 import {
+  getCharacterPresetPreview,
   getFullOutfitPreview,
   getHairPreview,
   getOutfitTopPreview,
@@ -531,6 +534,51 @@ interface PartEditorContentProps {
   partId: BodyPartEditorId;
 }
 
+export const CharacterPresetsGallery: React.FC = () => {
+  const config = useCharacterStore((s) => s.config);
+  const applyCharacterPreset = useCharacterStore((s) => s.applyCharacterPreset);
+
+  return (
+    <section className="space-y-2 rounded-xl border border-[#d4af37]/30 bg-[#151521] p-2.5">
+      <div className="flex items-center justify-between gap-2">
+        <h3 className="text-xs font-extrabold text-[#f3d778]">شخصيات جاهزة متكاملة (8 أنماط)</h3>
+        <span className="text-[10px] text-slate-400">قابلة للتعديل الكامل</span>
+      </div>
+      <div className="grid grid-cols-2 gap-1.5">
+        {CHARACTER_PRESETS.map((preset) => {
+          const active =
+            config.enabledParts.outfit &&
+            config.name === preset.name &&
+            config.outfitId === preset.outfitId &&
+            config.hairStyle === preset.hairStyle;
+          return (
+            <button
+              key={preset.id}
+              type="button"
+              onClick={() => applyCharacterPreset(preset.id)}
+              className={`rounded-xl border p-1.5 text-right flex items-center gap-2 transition-colors cursor-pointer ${
+                active
+                  ? 'border-[#d4af37] bg-[#d4af37]/20 text-white'
+                  : 'border-white/10 bg-[#101019] text-slate-200 hover:border-[#d4af37]/50'
+              }`}
+            >
+              <img
+                src={getCharacterPresetPreview(preset)}
+                alt={preset.name}
+                className="w-10 h-10 rounded-lg border border-white/10 bg-[#0b0b12] shrink-0 object-cover"
+              />
+              <div className="min-w-0 flex-1">
+                <div className="text-[10.5px] font-bold leading-tight truncate">{preset.name}</div>
+                <div className="text-[9px] text-slate-400 truncate mt-0.5">{preset.role}</div>
+              </div>
+            </button>
+          );
+        })}
+      </div>
+    </section>
+  );
+};
+
 export const PartEditorContent: React.FC<PartEditorContentProps> = ({ partId }) => {
   const config = useCharacterStore((s) => s.config);
   const customModelName = useCharacterStore((s) => s.customModelName);
@@ -564,6 +612,7 @@ export const PartEditorContent: React.FC<PartEditorContentProps> = ({ partId }) 
     case 'base':
       return (
         <div className="space-y-3">
+          <CharacterPresetsGallery />
           <BlankModelDownloaderBlock />
 
           <section className="space-y-1.5">
@@ -1549,6 +1598,7 @@ export const PartEditorContent: React.FC<PartEditorContentProps> = ({ partId }) 
             { key: 'hat' as const, title: 'قبعة عصرية', icon: Crown },
             { key: 'headphones' as const, title: 'سماعات رأس', icon: Headphones },
             { key: 'scarf' as const, title: 'وشاح عنق', icon: Wind },
+            { key: 'earrings' as const, title: 'أقراط أذن ألماسية', icon: Gem },
           ].map((item) => {
             const Icon = item.icon;
             const enabled = config.accessories[item.key];

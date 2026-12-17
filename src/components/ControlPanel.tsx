@@ -26,6 +26,7 @@ import { BLANK_WHITE_MODEL_ID, isInternetBaseModelId } from '../utils/modelCache
 import {
   BODY_PARTS_CATALOG,
   BlankModelDownloaderBlock,
+  CharacterPresetsGallery,
   PartEditorContent,
   PartToggleCard,
   SliderField,
@@ -539,6 +540,8 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
 
                 {bodySubTab === 'shape' && (
                   <>
+                    <CharacterPresetsGallery />
+
                     <section className="space-y-1.5">
                       <h3 className="text-xs font-semibold text-[#f3d778]">الجنس</h3>
                       <div className="grid grid-cols-2 gap-2">

@@ -178,7 +178,7 @@ export interface CharacterConfig {
   browExpression: BrowExpressionId;
   browExpressionIntensity: number; // 0 .. 1
 
-  outfitId: number;       // 0 .. 9 (10 outfits)
+  outfitId: number;       // 0 .. 11 (12 outfits including Silver Knight & Royal Trickster)
   outfitColor: string;
   outfitAccentColor: string;
   pantsStyle: PantsStyleId;
@@ -193,6 +193,7 @@ export interface CharacterConfig {
     hat: boolean;
     headphones: boolean;
     scarf: boolean;
+    earrings?: boolean;
   };
 
   enabledParts: EnabledCharacterParts;

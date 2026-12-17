@@ -101,25 +101,29 @@ const CameraRigController: React.FC<{
   const { camera, size } = useThree();
 
   const transitionActiveRef = useRef(false);
-  const targetPosRef = useRef(new THREE.Vector3(0.18, 0.98, 3.25));
-  const targetLookRef = useRef(new THREE.Vector3(0, 0.88, 0));
+  const targetPosRef = useRef(new THREE.Vector3(0.20, 1.03, 3.78));
+  const targetLookRef = useRef(new THREE.Vector3(0, 0.94, 0));
 
   useEffect(() => {
     transitionActiveRef.current = true;
     const aspect = size.height > 0 ? size.width / size.height : 1;
+    const isShortLandscape = size.height > 0 && size.height < 520;
     const portraitBoost = aspect < 0.95 ? THREE.MathUtils.clamp((0.95 - aspect) * 1.15, 0, 0.65) : 0;
+    const landscapeBoost = isShortLandscape ? THREE.MathUtils.clamp(((520 - size.height) / 220) * 1.25, 0, 1.35) : 0;
+    const distBoost = Math.max(portraitBoost, landscapeBoost);
     const hScale = Math.max(0.9, height);
+    const fullLookY = (isShortLandscape ? 1.06 : 0.94) * height;
 
     if (cameraPreset === 'face') {
-      const headY = 1.565 * height;
-      targetPosRef.current.set(0.04, headY + 0.01, 0.7 + portraitBoost * 0.28);
+      const headY = 1.545 * height;
+      targetPosRef.current.set(0.04, headY + 0.015, 0.82 + distBoost * 0.34);
       targetLookRef.current.set(0, headY, 0);
     } else if (cameraPreset === 'back') {
-      targetPosRef.current.set(0.28, 0.98 * height, -(3.25 + portraitBoost) * hScale);
-      targetLookRef.current.set(0, 0.88 * height, 0);
+      targetPosRef.current.set(0.28, (isShortLandscape ? 1.14 : 1.03) * height, -(3.78 + distBoost) * hScale);
+      targetLookRef.current.set(0, fullLookY, 0);
     } else {
-      targetPosRef.current.set(0.18, 0.98 * height, (3.25 + portraitBoost) * hScale);
-      targetLookRef.current.set(0, 0.88 * height, 0);
+      targetPosRef.current.set(0.20, (isShortLandscape ? 1.14 : 1.03) * height, (3.78 + distBoost) * hScale);
+      targetLookRef.current.set(0, fullLookY, 0);
     }
   }, [cameraPreset, height, size.width, size.height]);
 
@@ -128,17 +132,43 @@ const CameraRigController: React.FC<{
     if (!controls) return;
     if (transitionActiveRef.current) {
       const dt = Math.min(delta, 0.05);
-      camera.position.x = THREE.MathUtils.damp(camera.position.x, targetPosRef.current.x, 7, dt);
-      camera.position.y = THREE.MathUtils.damp(camera.position.y, targetPosRef.current.y, 7, dt);
-      camera.position.z = THREE.MathUtils.damp(camera.position.z, targetPosRef.current.z, 7, dt);
-      controls.target.x = THREE.MathUtils.damp(controls.target.x, targetLookRef.current.x, 7, dt);
-      controls.target.y = THREE.MathUtils.damp(controls.target.y, targetLookRef.current.y, 7, dt);
-      controls.target.z = THREE.MathUtils.damp(controls.target.z, targetLookRef.current.z, 7, dt);
+      controls.target.x = THREE.MathUtils.damp(controls.target.x, targetLookRef.current.x, 8, dt);
+      controls.target.y = THREE.MathUtils.damp(controls.target.y, targetLookRef.current.y, 8, dt);
+      controls.target.z = THREE.MathUtils.damp(controls.target.z, targetLookRef.current.z, 8, dt);
+
+      const curOffX = camera.position.x - controls.target.x;
+      const curOffY = camera.position.y - controls.target.y;
+      const curOffZ = camera.position.z - controls.target.z;
+      const tgtOffX = targetPosRef.current.x - targetLookRef.current.x;
+      const tgtOffY = targetPosRef.current.y - targetLookRef.current.y;
+      const tgtOffZ = targetPosRef.current.z - targetLookRef.current.z;
+
+      const curRadius = Math.max(0.4, Math.hypot(curOffX, curOffY, curOffZ));
+      const tgtRadius = Math.max(0.4, Math.hypot(tgtOffX, tgtOffY, tgtOffZ));
+      const curYaw = Math.atan2(curOffX, curOffZ);
+      const tgtYaw = Math.atan2(tgtOffX, tgtOffZ);
+
+      let yawDiff = tgtYaw - curYaw;
+      while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
+      while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
+
+      const nextRadius = THREE.MathUtils.damp(curRadius, tgtRadius, 8, dt);
+      const nextYaw = curYaw + THREE.MathUtils.damp(0, yawDiff, 8, dt);
+      const curPitch = Math.asin(THREE.MathUtils.clamp(curOffY / curRadius, -0.98, 0.98));
+      const tgtPitch = Math.asin(THREE.MathUtils.clamp(tgtOffY / tgtRadius, -0.98, 0.98));
+      const nextPitch = THREE.MathUtils.damp(curPitch, tgtPitch, 8, dt);
+
+      const horiz = Math.cos(nextPitch) * nextRadius;
+      camera.position.set(
+        controls.target.x + Math.sin(nextYaw) * horiz,
+        controls.target.y + Math.sin(nextPitch) * nextRadius,
+        controls.target.z + Math.cos(nextYaw) * horiz,
+      );
       controls.update();
 
       if (
-        camera.position.distanceTo(targetPosRef.current) < 0.01 &&
-        controls.target.distanceTo(targetLookRef.current) < 0.01
+        camera.position.distanceTo(targetPosRef.current) < 0.012 &&
+        controls.target.distanceTo(targetLookRef.current) < 0.012
       ) {
         camera.position.copy(targetPosRef.current);
         controls.target.copy(targetLookRef.current);
@@ -247,8 +277,8 @@ const PlayCameraController: React.FC = () => {
 
     const pos = playInput.characterPos;
     const hScale = Math.max(0.85, height);
-    const lookY = pos.y + 1.05 * hScale;
-    const dist = (playInput.isSprintingNow ? 4.35 : 3.85) * Math.max(0.92, hScale * 0.96);
+    const lookY = pos.y + 1.10 * hScale;
+    const dist = (playInput.isSprintingNow ? 4.65 : 4.20) * Math.max(0.92, hScale * 0.96);
 
     const horizDist = Math.cos(playInput.cameraPitch) * dist;
     const camY = lookY + Math.sin(playInput.cameraPitch) * dist;
@@ -258,15 +288,15 @@ const PlayCameraController: React.FC = () => {
     desiredPosRef.current.set(camX, camY, camZ);
     targetLookRef.current.set(pos.x, lookY, pos.z);
 
-    camera.position.x = THREE.MathUtils.damp(camera.position.x, desiredPosRef.current.x, 10, dt);
-    camera.position.y = THREE.MathUtils.damp(camera.position.y, desiredPosRef.current.y, 10, dt);
-    camera.position.z = THREE.MathUtils.damp(camera.position.z, desiredPosRef.current.z, 10, dt);
+    camera.position.x = THREE.MathUtils.damp(camera.position.x, desiredPosRef.current.x, 14, dt);
+    camera.position.y = THREE.MathUtils.damp(camera.position.y, desiredPosRef.current.y, 14, dt);
+    camera.position.z = THREE.MathUtils.damp(camera.position.z, desiredPosRef.current.z, 14, dt);
     camera.lookAt(targetLookRef.current);
 
     if (camera instanceof THREE.PerspectiveCamera) {
-      const targetFov = playInput.isSprintingNow ? 42 : 37;
+      const targetFov = playInput.isSprintingNow ? 46 : 38;
       if (Math.abs(camera.fov - targetFov) > 0.05) {
-        camera.fov = THREE.MathUtils.damp(camera.fov, targetFov, 7, dt);
+        camera.fov = THREE.MathUtils.damp(camera.fov, targetFov, 9, dt);
         camera.updateProjectionMatrix();
       }
     }
@@ -276,17 +306,37 @@ const PlayCameraController: React.FC = () => {
 };
 
 const PlayArenaEnvironment: React.FC = () => {
-  const pillars = useMemo(() => {
-    const items: { x: number; z: number; key: number }[] = [];
+  const pillarInstRef = useRef<THREE.InstancedMesh | null>(null);
+  const crystalInstRef = useRef<THREE.InstancedMesh | null>(null);
+
+  useEffect(() => {
+    const dummy = new THREE.Object3D();
     for (let i = 0; i < 8; i++) {
       const angle = (i / 8) * Math.PI * 2;
-      items.push({
-        key: i,
-        x: Math.cos(angle) * 16.5,
-        z: Math.sin(angle) * 16.5,
-      });
+      const x = Math.cos(angle) * 16.5;
+      const z = Math.sin(angle) * 16.5;
+
+      if (pillarInstRef.current) {
+        dummy.position.set(x, 1.35, z);
+        dummy.rotation.set(0, -angle, 0);
+        dummy.updateMatrix();
+        pillarInstRef.current.setMatrixAt(i, dummy.matrix);
+      }
+      if (crystalInstRef.current) {
+        dummy.position.set(x, 2.78, z);
+        dummy.rotation.set(0, angle, 0);
+        dummy.updateMatrix();
+        crystalInstRef.current.setMatrixAt(i, dummy.matrix);
+      }
     }
-    return items;
+    if (pillarInstRef.current) {
+      pillarInstRef.current.instanceMatrix.needsUpdate = true;
+      pillarInstRef.current.computeBoundingSphere();
+    }
+    if (crystalInstRef.current) {
+      crystalInstRef.current.instanceMatrix.needsUpdate = true;
+      crystalInstRef.current.computeBoundingSphere();
+    }
   }, []);
 
   return (
@@ -296,32 +346,36 @@ const PlayArenaEnvironment: React.FC = () => {
         <planeGeometry args={[64, 64]} />
         <meshStandardMaterial color="#0d0d16" roughness={0.78} metalness={0.22} />
       </mesh>
-      {/* Crisp spatial reference grid so movement and jumping feel tangible */}
+      {/* Crisp spatial reference grid so movement and jumping feel fast and tangible */}
       <gridHelper args={[56, 28, '#d4af37', '#26233d']} position={[0, -0.008, 0]} />
-      {/* Center ring marker */}
+      {/* Concentric speed-sense arena rings */}
       <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.005, 0]}>
-        <ringGeometry args={[3.4, 3.5, 48]} />
-        <meshBasicMaterial color="#d4af37" transparent opacity={0.35} />
+        <ringGeometry args={[3.4, 3.52, 48]} />
+        <meshBasicMaterial color="#d4af37" transparent opacity={0.38} />
       </mesh>
-      {/* Perimeter boundary pillars */}
-      {pillars.map((p) => (
-        <group key={p.key} position={[p.x, 0, p.z]}>
-          <mesh position={[0, 1.35, 0]} castShadow receiveShadow>
-            <cylinderGeometry args={[0.22, 0.28, 2.7, 12]} />
-            <meshStandardMaterial color="#181826" roughness={0.5} metalness={0.45} />
-          </mesh>
-          <mesh position={[0, 2.78, 0]}>
-            <octahedronGeometry args={[0.24, 0]} />
-            <meshStandardMaterial
-              color="#d4af37"
-              emissive="#8b5cf6"
-              emissiveIntensity={0.6}
-              roughness={0.25}
-              metalness={0.7}
-            />
-          </mesh>
-        </group>
-      ))}
+      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.005, 0]}>
+        <ringGeometry args={[9.4, 9.52, 56]} />
+        <meshBasicMaterial color="#8b5cf6" transparent opacity={0.26} />
+      </mesh>
+      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.005, 0]}>
+        <ringGeometry args={[16.3, 16.5, 64]} />
+        <meshBasicMaterial color="#d4af37" transparent opacity={0.32} />
+      </mesh>
+      {/* Instanced perimeter boundary pillars & glowing crystals (2 draw calls total) */}
+      <instancedMesh ref={pillarInstRef} args={[undefined, undefined, 8]} castShadow receiveShadow>
+        <cylinderGeometry args={[0.22, 0.28, 2.7, 12]} />
+        <meshStandardMaterial color="#181826" roughness={0.5} metalness={0.45} />
+      </instancedMesh>
+      <instancedMesh ref={crystalInstRef} args={[undefined, undefined, 8]}>
+        <octahedronGeometry args={[0.24, 0]} />
+        <meshStandardMaterial
+          color="#d4af37"
+          emissive="#8b5cf6"
+          emissiveIntensity={0.65}
+          roughness={0.25}
+          metalness={0.7}
+        />
+      </instancedMesh>
     </group>
   );
 };
@@ -433,7 +487,7 @@ export const Viewport3D = forwardRef<Viewport3DHandle>((_, ref) => {
           style={{ width: '100%', height: '100%', display: 'block' }}
           shadows={!isSoftwareGl}
           dpr={isSoftwareGl ? 1 : [1, 2]}
-          camera={{ position: [0.18, 0.98, 3.25], fov: 36, near: 0.1, far: 40 }}
+          camera={{ position: [0.20, 1.03, 3.78], fov: 36, near: 0.1, far: 40 }}
           gl={{
             preserveDrawingBuffer: true,
             antialias: !isSoftwareGl,
@@ -443,8 +497,11 @@ export const Viewport3D = forwardRef<Viewport3DHandle>((_, ref) => {
             toneMapping: THREE.ACESFilmicToneMapping,
             toneMappingExposure: 1.08,
           }}
-          onCreated={({ gl }) => {
+          onCreated={({ gl, scene, camera }) => {
             gl.outputColorSpace = THREE.SRGBColorSpace;
+            if (!isSoftwareGl) {
+              gl.compile(scene, camera);
+            }
             const dom = gl.domElement;
             dom.addEventListener('webglcontextlost', (e) => {
               e.preventDefault();

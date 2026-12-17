@@ -66,6 +66,8 @@ const _qDrop = new THREE.Quaternion();
 const _qTwist = new THREE.Quaternion();
 const _qTarget = new THREE.Quaternion();
 const _eulerTmp = new THREE.Euler();
+const _hipsPosOffset = new THREE.Vector3();
+const _hipsTargetPos = new THREE.Vector3();
 
 function resolveBones(root: THREE.Object3D, vrm: VRM | null, preferNormalized = false): BoneMap {
   const names: VRMHumanBoneName[] = [
@@ -171,7 +173,7 @@ function disposeObjectTexturesAndGeoms(root: THREE.Object3D) {
       mats.forEach((m) => {
         if (m instanceof THREE.MeshStandardMaterial || m instanceof THREE.MeshPhysicalMaterial) {
           for (const tex of [m.map, m.bumpMap, m.normalMap, m.roughnessMap]) {
-            if (tex && !disposedTextures.has(tex)) {
+            if (tex && !tex.userData?.isSharedCached && !disposedTextures.has(tex)) {
               disposedTextures.add(tex);
               tex.dispose();
             }
@@ -293,6 +295,12 @@ export const CharacterRig: React.FC<CharacterRigProps> = ({
   const blinkTimerRef = useRef(0);
   const blinkPhaseRef = useRef(0);
   const hydratedCustomUrlRef = useRef<string | null>(null);
+  const windTargetsRef = useRef<{ hips: THREE.Object3D | null; chest: THREE.Object3D | null }>({
+    hips: null,
+    chest: null,
+  });
+  const mhBlinkTargetsRef = useRef<Array<{ mesh: THREE.Mesh; idx: number }>>([]);
+  const builtInBlinkTargetsRef = useRef<Array<{ mesh: THREE.Mesh; idx: number }>>([]);
 
   const effectiveOnlineId = customModelUrl ? null : activeOnlineModelId || BLANK_WHITE_MODEL_ID;
 
@@ -547,6 +555,33 @@ export const CharacterRig: React.FC<CharacterRigProps> = ({
       eyeTexture.dispose();
     };
   }, [eyeTexture]);
+
+  // Cache blink morph target references once per loadedScene for zero-traversal useFrame
+  useEffect(() => {
+    const mh: Array<{ mesh: THREE.Mesh; idx: number }> = [];
+    const builtIn: Array<{ mesh: THREE.Mesh; idx: number }> = [];
+    if (loadedScene) {
+      loadedScene.traverse((obj) => {
+        if (!(obj instanceof THREE.Mesh) || !obj.morphTargetDictionary || !obj.morphTargetInfluences) {
+          return;
+        }
+        const dict = obj.morphTargetDictionary;
+        if ('blink_left' in dict) mh.push({ mesh: obj, idx: dict.blink_left });
+        if ('blink_right' in dict) mh.push({ mesh: obj, idx: dict.blink_right });
+        if (
+          (obj.name === 'LeftEyeMesh' ||
+            obj.name === 'RightEyeMesh' ||
+            obj.name === 'LashesMesh' ||
+            obj.name === 'EyesMesh') &&
+          'eyeBlink' in dict
+        ) {
+          builtIn.push({ mesh: obj, idx: dict.eyeBlink });
+        }
+      });
+    }
+    mhBlinkTargetsRef.current = mh;
+    builtInBlinkTargetsRef.current = builtIn;
+  }, [loadedScene]);
 
   // Apply materials & lower-body mesh visibility (skin, eyes, brows, mouth, trousers, shorts, boots/shoes)
   useEffect(() => {
@@ -971,6 +1006,8 @@ export const CharacterRig: React.FC<CharacterRigProps> = ({
     config.showFlyaways,
     config.headWidth,
     config.headHeight,
+    config.faceShape,
+    config.jawWidth,
     config.gender,
     config.weight,
     config.bodyPreset,
@@ -1026,6 +1063,8 @@ export const CharacterRig: React.FC<CharacterRigProps> = ({
       }
     }
 
+    windTargetsRef.current = { hips: null, chest: null };
+
     if (isExternalActive) {
       const ctx = externalCtxRef.current;
       if (!ctx) return;
@@ -1068,8 +1107,8 @@ export const CharacterRig: React.FC<CharacterRigProps> = ({
             spinePos: m.spinePos,
             chestPos: m.chestPos,
             neckPos: m.neckPos,
-            leftShoulderPos: rb.leftUpperArm?.worldBindPos,
-            rightShoulderPos: rb.rightUpperArm?.worldBindPos,
+            leftShoulderPos: m.morphedBonePos.leftUpperArm ?? rb.leftUpperArm?.worldBindPos,
+            rightShoulderPos: m.morphedBonePos.rightUpperArm ?? rb.rightUpperArm?.worldBindPos,
             limbs: m.limbs,
           },
         },
@@ -1087,7 +1126,8 @@ export const CharacterRig: React.FC<CharacterRigProps> = ({
       });
 
       if (rb.spine) {
-        const mount = createBindAlignedBoneMount(rb.spine);
+        const worldOff = m.spinePos.clone().sub(rb.spine.worldBindPos);
+        const mount = createBindAlignedBoneMount(rb.spine, worldOff);
         mount.name = 'CustomOutfitSpine';
         mount.add(outfit.spine);
         rb.spine.node.add(mount);
@@ -1103,7 +1143,8 @@ export const CharacterRig: React.FC<CharacterRigProps> = ({
       }
 
       if (rb.hips) {
-        const mount = createBindAlignedBoneMount(rb.hips);
+        const worldOff = m.hipsPos.clone().sub(rb.hips.worldBindPos);
+        const mount = createBindAlignedBoneMount(rb.hips, worldOff);
         mount.name = 'CustomOutfitHips';
         mount.add(outfit.hips);
         mount.add(lower.hipsPelvisPants);
@@ -1112,16 +1153,19 @@ export const CharacterRig: React.FC<CharacterRigProps> = ({
 
       const attachAlignedSegment = (
         startSnap: typeof rb.leftUpperArm,
-        endSnap: typeof rb.leftLowerArm,
+        startMorphedPos: THREE.Vector3 | undefined,
+        endMorphedPos: THREE.Vector3 | undefined,
         fallbackDir: THREE.Vector3,
         tag: string,
         children: THREE.Object3D[],
       ) => {
         if (!startSnap) return;
-        const mount = createBindAlignedBoneMount(startSnap);
+        const startPos = startMorphedPos ?? startSnap.worldBindPos;
+        const worldOff = startPos.clone().sub(startSnap.worldBindPos);
+        const mount = createBindAlignedBoneMount(startSnap, worldOff);
         mount.name = tag;
-        const dirWorld = endSnap
-          ? endSnap.worldBindPos.clone().sub(startSnap.worldBindPos)
+        const dirWorld = endMorphedPos
+          ? endMorphedPos.clone().sub(startPos)
           : fallbackDir.clone();
         if (dirWorld.lengthSq() < 1e-6) {
           dirWorld.copy(fallbackDir);
@@ -1136,30 +1180,35 @@ export const CharacterRig: React.FC<CharacterRigProps> = ({
         startSnap.node.add(mount);
       };
 
+      const mb = m.morphedBonePos;
       attachAlignedSegment(
         rb.leftUpperArm,
-        rb.leftLowerArm,
+        mb.leftUpperArm,
+        mb.leftLowerArm ?? rb.leftLowerArm?.worldBindPos,
         new THREE.Vector3(1, -0.35, 0),
         'CustomOutfitLArm',
         [outfit.leftArm],
       );
       attachAlignedSegment(
         rb.leftLowerArm,
-        rb.leftHand,
+        mb.leftLowerArm,
+        mb.leftHand ?? rb.leftHand?.worldBindPos,
         new THREE.Vector3(1, -0.35, 0),
         'CustomOutfitLForearm',
         [outfit.leftForearm],
       );
       attachAlignedSegment(
         rb.rightUpperArm,
-        rb.rightLowerArm,
+        mb.rightUpperArm,
+        mb.rightLowerArm ?? rb.rightLowerArm?.worldBindPos,
         new THREE.Vector3(-1, -0.35, 0),
         'CustomOutfitRArm',
         [outfit.rightArm],
       );
       attachAlignedSegment(
         rb.rightLowerArm,
-        rb.rightHand,
+        mb.rightLowerArm,
+        mb.rightHand ?? rb.rightHand?.worldBindPos,
         new THREE.Vector3(-1, -0.35, 0),
         'CustomOutfitRForearm',
         [outfit.rightForearm],
@@ -1167,45 +1216,52 @@ export const CharacterRig: React.FC<CharacterRigProps> = ({
 
       attachAlignedSegment(
         rb.leftUpperLeg,
-        rb.leftLowerLeg,
+        mb.leftUpperLeg,
+        mb.leftLowerLeg ?? rb.leftLowerLeg?.worldBindPos,
         new THREE.Vector3(0, -1, 0),
         'CustomOutfitLThigh',
         [outfit.leftThigh, lower.leftThighPants],
       );
       attachAlignedSegment(
         rb.rightUpperLeg,
-        rb.rightLowerLeg,
+        mb.rightUpperLeg,
+        mb.rightLowerLeg ?? rb.rightLowerLeg?.worldBindPos,
         new THREE.Vector3(0, -1, 0),
         'CustomOutfitRThigh',
         [outfit.rightThigh, lower.rightThighPants],
       );
       attachAlignedSegment(
         rb.leftLowerLeg,
-        rb.leftFoot,
+        mb.leftLowerLeg,
+        mb.leftFoot ?? rb.leftFoot?.worldBindPos,
         new THREE.Vector3(0, -1, 0),
         'CustomOutfitExtLeg',
         [lower.leftShinPants],
       );
       attachAlignedSegment(
         rb.rightLowerLeg,
-        rb.rightFoot,
+        mb.rightLowerLeg,
+        mb.rightFoot ?? rb.rightFoot?.worldBindPos,
         new THREE.Vector3(0, -1, 0),
         'CustomOutfitExtLeg',
         [lower.rightShinPants],
       );
 
       if (rb.leftFoot) {
-        const mount = createBindAlignedBoneMount(rb.leftFoot);
+        const lFootOff = mb.leftFoot ? mb.leftFoot.clone().sub(rb.leftFoot.worldBindPos) : undefined;
+        const mount = createBindAlignedBoneMount(rb.leftFoot, lFootOff);
         mount.name = 'CustomOutfitExtLeg';
         mount.add(lower.leftFootBoot);
         rb.leftFoot.node.add(mount);
       }
       if (rb.rightFoot) {
-        const mount = createBindAlignedBoneMount(rb.rightFoot);
+        const rFootOff = mb.rightFoot ? mb.rightFoot.clone().sub(rb.rightFoot.worldBindPos) : undefined;
+        const mount = createBindAlignedBoneMount(rb.rightFoot, rFootOff);
         mount.name = 'CustomOutfitExtLeg';
         mount.add(lower.rightFootBoot);
         rb.rightFoot.node.add(mount);
       }
+      windTargetsRef.current = { hips: outfit.hips, chest: outfit.chest };
       return;
     }
 
@@ -1243,6 +1299,7 @@ export const CharacterRig: React.FC<CharacterRigProps> = ({
     if (rForearm) rForearm.add(outfit.rightForearm);
     if (lThigh) lThigh.add(outfit.leftThigh);
     if (rThigh) rThigh.add(outfit.rightThigh);
+    windTargetsRef.current = { hips: outfit.hips, chest: outfit.chest };
   }, [
     loadedScene,
     isExternalActive,
@@ -1293,7 +1350,7 @@ export const CharacterRig: React.FC<CharacterRigProps> = ({
     const extNeckYRel =
       isExternalActive && extCtx
         ? extCtx.rawBones.neck
-          ? 0.008
+          ? 0.004
           : extCtx.bodyMetrics.neckPos.y - extCtx.bodyMetrics.chestPos.y
         : 0.168;
 
@@ -1326,7 +1383,7 @@ export const CharacterRig: React.FC<CharacterRigProps> = ({
       const rawNeckSnap = extCtx.rawBones.neck || extCtx.rawBones.chest;
       if (rawNeckSnap) {
         const worldOff = extCtx.rawBones.neck
-          ? new THREE.Vector3(0, 0, 0)
+          ? extCtx.bodyMetrics.neckPos.clone().sub(rawNeckSnap.worldBindPos)
           : extCtx.bodyMetrics.chestPos.clone().sub(rawNeckSnap.worldBindPos);
         const neckMount = createBindAlignedBoneMount(rawNeckSnap, worldOff);
         neckMount.name = 'CustomNeckAccessories';
@@ -1369,23 +1426,19 @@ export const CharacterRig: React.FC<CharacterRigProps> = ({
     const bones = bonesRef.current;
     const meta = metaRef.current;
 
-    // Dynamic wind and fabric motion simulation (cloth moves with air & breathing)
+    // Dynamic wind and fabric motion simulation using cached refs (zero scene traversal)
     const windSpeed = 2.8;
     const windFlutter = Math.sin(t * windSpeed) * 0.022 + Math.cos(t * 1.5) * 0.012;
     const windGust = Math.sin(t * 0.85) * 0.028;
 
-    const hipsOutfit = loadedScene.getObjectByName('CustomOutfitHips');
-    const hipsWindTarget =
-      meta.isExternalModel && hipsOutfit?.children[0] ? hipsOutfit.children[0] : hipsOutfit;
+    const hipsWindTarget = windTargetsRef.current.hips;
     if (hipsWindTarget) {
-      hipsWindTarget.rotation.x = THREE.MathUtils.damp(hipsWindTarget.rotation.x, windGust * 0.45, 6, dt);
-      hipsWindTarget.rotation.z = THREE.MathUtils.damp(hipsWindTarget.rotation.z, windFlutter * 0.4, 6, dt);
+      hipsWindTarget.rotation.x = THREE.MathUtils.damp(hipsWindTarget.rotation.x, windGust * 0.45, 7, dt);
+      hipsWindTarget.rotation.z = THREE.MathUtils.damp(hipsWindTarget.rotation.z, windFlutter * 0.4, 7, dt);
     }
-    const chestOutfit = loadedScene.getObjectByName('CustomOutfitChest');
-    const chestWindTarget =
-      meta.isExternalModel && chestOutfit?.children[0] ? chestOutfit.children[0] : chestOutfit;
+    const chestWindTarget = windTargetsRef.current.chest;
     if (chestWindTarget) {
-      chestWindTarget.rotation.z = THREE.MathUtils.damp(chestWindTarget.rotation.z, windFlutter * 0.25, 6, dt);
+      chestWindTarget.rotation.z = THREE.MathUtils.damp(chestWindTarget.rotation.z, windFlutter * 0.25, 7, dt);
     }
 
     const j = activePage === 'play' ? DEFAULT_JOINTS : config.joints;
@@ -1410,9 +1463,9 @@ export const CharacterRig: React.FC<CharacterRigProps> = ({
       const stickMag = Math.min(1, Math.hypot(sx, sy));
       const isMoving = stickMag > 0.08;
       const isSprinting = playInput.sprintEnabled || playInput.shiftSprintHeld;
-      const maxSpeed = isSprinting ? 5.6 : 2.55;
+      const maxSpeed = isSprinting ? 8.8 : 4.0;
       const targetSpeed = isMoving ? maxSpeed * stickMag : 0;
-      playInput.currentSpeed = THREE.MathUtils.damp(playInput.currentSpeed, targetSpeed, 12, dt);
+      playInput.currentSpeed = THREE.MathUtils.damp(playInput.currentSpeed, targetSpeed, 18, dt);
       playInput.isSprintingNow = isMoving && isSprinting;
 
       if (isMoving) {
@@ -1429,30 +1482,30 @@ export const CharacterRig: React.FC<CharacterRigProps> = ({
 
         playInput.characterPos.x = THREE.MathUtils.clamp(
           playInput.characterPos.x + dirX * playInput.currentSpeed * dt,
-          -21.5,
-          21.5,
+          -22.5,
+          22.5,
         );
         playInput.characterPos.z = THREE.MathUtils.clamp(
           playInput.characterPos.z + dirZ * playInput.currentSpeed * dt,
-          -21.5,
-          21.5,
+          -22.5,
+          22.5,
         );
 
         const targetYaw = Math.atan2(dirX, dirZ);
         let diff = targetYaw - playInput.characterYaw;
         while (diff > Math.PI) diff -= Math.PI * 2;
         while (diff < -Math.PI) diff += Math.PI * 2;
-        playInput.characterYaw += diff * Math.min(1, 13 * dt);
+        playInput.characterYaw += diff * Math.min(1, 16 * dt);
       }
 
       if (playInput.jumpQueued && playInput.isGrounded) {
-        playInput.velocityY = 6.4;
+        playInput.velocityY = 7.6;
         playInput.isGrounded = false;
       }
       playInput.jumpQueued = false;
 
       if (!playInput.isGrounded || playInput.characterPos.y > 0) {
-        playInput.velocityY -= 16.5 * dt;
+        playInput.velocityY -= 20.0 * dt;
         playInput.characterPos.y += playInput.velocityY * dt;
         if (playInput.characterPos.y <= 0) {
           playInput.characterPos.y = 0;
@@ -1472,44 +1525,44 @@ export const CharacterRig: React.FC<CharacterRigProps> = ({
 
       if (!playInput.isGrounded) {
         // Airborne jump pose
-        motionHipsY = 0.03;
-        motionSpinePitch = 0.08;
-        motionLUpperLegX = 0.42;
-        motionRUpperLegX = -0.22;
-        motionLLowerLegX = 0.92;
-        motionRLowerLegX = 0.55;
-        motionLUpperArmX = -0.85;
-        motionRUpperArmX = -0.75;
+        motionHipsY = 0.034;
+        motionSpinePitch = 0.1;
+        motionLUpperLegX = 0.46;
+        motionRUpperLegX = -0.24;
+        motionLLowerLegX = 0.96;
+        motionRLowerLegX = 0.58;
+        motionLUpperArmX = -0.9;
+        motionRUpperArmX = -0.78;
         motionLLowerArmX = -0.45;
         motionRLowerArmX = -0.45;
-      } else if (playInput.currentSpeed > 3.4) {
-        // Real-time sprint animation
-        const rt = t * 9.2;
-        motionHipsY = Math.abs(Math.sin(rt)) * 0.044;
-        motionSpinePitch = 0.24;
-        motionSpineYaw = Math.sin(rt) * 0.1;
-        motionLUpperLegX = Math.sin(rt) * 0.96;
-        motionRUpperLegX = -Math.sin(rt) * 0.96;
-        motionLLowerLegX = Math.max(0, -Math.sin(rt) * 1.35);
-        motionRLowerLegX = Math.max(0, Math.sin(rt) * 1.35);
-        motionLUpperArmX = -Math.sin(rt) * 0.9;
-        motionRUpperArmX = Math.sin(rt) * 0.9;
-        motionLLowerArmX = -1.15;
-        motionRLowerArmX = -1.15;
-      } else if (playInput.currentSpeed > 0.25) {
-        // Real-time walk animation
-        const wt = t * 5.2;
-        motionHipsY = Math.sin(wt * 2) * 0.018;
-        motionSpinePitch = 0.06;
+      } else if (playInput.currentSpeed > 4.6) {
+        // High-speed crisp sprint animation
+        const rt = t * 11.4;
+        motionHipsY = Math.abs(Math.sin(rt)) * 0.046;
+        motionSpinePitch = 0.26;
+        motionSpineYaw = Math.sin(rt) * 0.11;
+        motionLUpperLegX = Math.sin(rt) * 1.0;
+        motionRUpperLegX = -Math.sin(rt) * 1.0;
+        motionLLowerLegX = Math.max(0, -Math.sin(rt) * 1.38);
+        motionRLowerLegX = Math.max(0, Math.sin(rt) * 1.38);
+        motionLUpperArmX = -Math.sin(rt) * 0.95;
+        motionRUpperArmX = Math.sin(rt) * 0.95;
+        motionLLowerArmX = -1.18;
+        motionRLowerArmX = -1.18;
+      } else if (playInput.currentSpeed > 0.22) {
+        // Responsive fast walk animation
+        const wt = t * 6.4;
+        motionHipsY = Math.sin(wt * 2) * 0.02;
+        motionSpinePitch = 0.07;
         motionSpineYaw = Math.sin(wt) * 0.06;
-        motionLUpperLegX = Math.sin(wt) * 0.52;
-        motionRUpperLegX = -Math.sin(wt) * 0.52;
-        motionLLowerLegX = Math.max(0, -Math.sin(wt) * 0.68);
-        motionRLowerLegX = Math.max(0, Math.sin(wt) * 0.68);
-        motionLUpperArmX = -Math.sin(wt) * 0.48;
-        motionRUpperArmX = Math.sin(wt) * 0.48;
-        motionLLowerArmX = -0.32;
-        motionRLowerArmX = -0.32;
+        motionLUpperLegX = Math.sin(wt) * 0.56;
+        motionRUpperLegX = -Math.sin(wt) * 0.56;
+        motionLLowerLegX = Math.max(0, -Math.sin(wt) * 0.72);
+        motionRLowerLegX = Math.max(0, Math.sin(wt) * 0.72);
+        motionLUpperArmX = -Math.sin(wt) * 0.52;
+        motionRUpperArmX = Math.sin(wt) * 0.52;
+        motionLLowerArmX = -0.35;
+        motionRLowerArmX = -0.35;
       }
     } else {
       if (exportRootRef.current) {
@@ -1583,7 +1636,7 @@ export const CharacterRig: React.FC<CharacterRigProps> = ({
       }
     }
 
-    const dampAlpha = 1 - Math.exp(-9 * dt);
+    const dampAlpha = 1 - Math.exp(-(activePage === 'play' ? 15 : 10) * dt);
     const rb = externalCtxRef.current?.rawBones;
 
     if (meta.isExternalModel && !vrmRef.current && rb) {
@@ -1592,8 +1645,9 @@ export const CharacterRig: React.FC<CharacterRigProps> = ({
         const kneeDrop = Math.min(j.leftKneeBend, j.rightKneeBend) * 0.16;
         const spreadDrop = Math.max(j.leftLegSpread, j.rightLegSpread) * 0.05;
         const targetLift = -kneeDrop - spreadDrop + j.hipsLift + motionHipsY;
-        const posOffset = new THREE.Vector3(0, targetLift, 0).applyQuaternion(rb.hips.parentWorldQuatInv);
-        rb.hips.node.position.lerp(rb.hips.restPosition.clone().add(posOffset), dampAlpha);
+        _hipsPosOffset.set(0, targetLift, 0).applyQuaternion(rb.hips.parentWorldQuatInv);
+        _hipsTargetPos.copy(rb.hips.restPosition).add(_hipsPosOffset);
+        rb.hips.node.position.lerp(_hipsTargetPos, dampAlpha);
         _eulerTmp.set(j.hipsPitch, j.hipsYaw, 0, 'YXZ');
         _qTarget.setFromEuler(_eulerTmp);
         applyWorldDeltaBoneRotation(rb.hips, _qTarget, dampAlpha);
@@ -1688,7 +1742,7 @@ export const CharacterRig: React.FC<CharacterRigProps> = ({
         applyWorldDeltaBoneRotation(rb.rightFoot, _qTarget, dampAlpha);
       }
 
-      // Natural blinking on MakeHuman morph targets
+      // Natural blinking on MakeHuman morph targets (cached refs, zero traversal)
       if (externalCtxRef.current?.hasMakeHumanMorphs && config.enabledParts.eyes && config.eyeExpression !== 'wink') {
         blinkTimerRef.current += dt;
         if (blinkTimerRef.current > 3.8) {
@@ -1698,8 +1752,11 @@ export const CharacterRig: React.FC<CharacterRigProps> = ({
             blinkTimerRef.current = 0;
             blinkPhaseRef.current = 0;
           }
-          setMorphByName(loadedScene, null, 'blink_left', val);
-          setMorphByName(loadedScene, null, 'blink_right', val);
+          const targets = mhBlinkTargetsRef.current;
+          for (let i = 0; i < targets.length; i++) {
+            const infl = targets[i].mesh.morphTargetInfluences;
+            if (infl) infl[targets[i].idx] = val;
+          }
         }
       }
       return;
@@ -1945,10 +2002,11 @@ export const CharacterRig: React.FC<CharacterRigProps> = ({
         if (meta.isExternalModel) {
           vrmRef.current?.expressionManager?.setValue('blink', val);
         } else {
-          setMorphByName(loadedScene, 'LeftEyeMesh', 'eyeBlink', val);
-          setMorphByName(loadedScene, 'RightEyeMesh', 'eyeBlink', val);
-          setMorphByName(loadedScene, 'LashesMesh', 'eyeBlink', val);
-          setMorphByName(loadedScene, 'EyesMesh', 'eyeBlink', val);
+          const targets = builtInBlinkTargetsRef.current;
+          for (let i = 0; i < targets.length; i++) {
+            const infl = targets[i].mesh.morphTargetInfluences;
+            if (infl) infl[targets[i].idx] = val;
+          }
         }
       }
     }

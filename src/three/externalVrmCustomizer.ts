@@ -8,8 +8,17 @@ import {
   PantsStyleId,
   ShoesStyleId,
 } from '../types/character';
-import { getSharedFabricWrinklesBumpMap } from './proceduralTextures';
-import { createTaperedLimbTube, sampleExternalTorsoSlice } from './characterParts';
+import {
+  getSharedBrushedMetalRoughnessMap,
+  getSharedFabricNormalMap,
+  getSharedFabricWrinklesBumpMap,
+  getSharedLeatherMaps,
+} from './proceduralTextures';
+import {
+  createTaperedLimbTube,
+  mergeGroupMeshesByMaterial,
+  sampleExternalTorsoSlice,
+} from './characterParts';
 
 export type MaterialSlotCategory =
   | 'hair'
@@ -115,6 +124,7 @@ export interface ExternalVrmContext {
     spinePos: THREE.Vector3;
     chestPos: THREE.Vector3;
     neckPos: THREE.Vector3;
+    morphedBonePos: Partial<Record<VRMHumanBoneName, THREE.Vector3>>;
     torsoSlices: TorsoSliceSample[];
     shoulderSlices?: {
       left: ShoulderSliceSample[];
@@ -445,46 +455,24 @@ function measureExternalBodyMetrics(
   rawBones: Partial<Record<VRMHumanBoneName, RawBoneSnapshot>>,
   meshBindWorldMatrices: Map<THREE.Object3D, THREE.Matrix4>,
 ): Pick<ExternalVrmContext, 'hasSeparateEyeMesh' | 'headAnchor' | 'bodyMetrics'> {
-  // Collect body vertices in canonical bind-pose world space (including active morph targets!)
+  // Collect morphed body vertices & compute per-bone skin-weighted morph offsets in canonical bind space
   const faceBox = new THREE.Box3();
   const eyeBox = new THREE.Box3();
-  const bodyVerts: { x: number; y: number; z: number; region: 'torso' | 'arm' | 'leg' | 'head' }[] = [];
+  const rawVerts: { x: number; y: number; z: number; region: 'torso' | 'arm' | 'leg' | 'head' }[] = [];
 
-  const hipsPos = rawBones.hips?.worldBindPos.clone() ?? new THREE.Vector3(0, 0.94, 0);
-  const spinePos = rawBones.spine?.worldBindPos.clone() ?? new THREE.Vector3(0, 1.03, 0);
-  const chestPos = rawBones.chest?.worldBindPos.clone() ?? new THREE.Vector3(0, 1.12, 0);
-  const neckPos = rawBones.neck?.worldBindPos.clone() ?? new THREE.Vector3(0, 1.41, 0);
-  const rawHeadPos = rawBones.head?.worldBindPos.clone() ?? new THREE.Vector3(0, 1.50, 0);
+  const nodeToBoneNames = new Map<THREE.Object3D, VRMHumanBoneName[]>();
+  const boneDeltaSums = new Map<VRMHumanBoneName, { dx: number; dy: number; dz: number; wSum: number }>();
+  for (const bName of Object.keys(rawBones) as VRMHumanBoneName[]) {
+    const snap = rawBones[bName];
+    if (!snap) continue;
+    const list = nodeToBoneNames.get(snap.node) ?? [];
+    list.push(bName);
+    nodeToBoneNames.set(snap.node, list);
+    boneDeltaSums.set(bName, { dx: 0, dy: 0, dz: 0, wSum: 0 });
+  }
 
-  const lShoulderX = rawBones.leftUpperArm?.worldBindPos.x ?? 0.17;
-  const rShoulderX = rawBones.rightUpperArm?.worldBindPos.x ?? -0.17;
-  const armCutX = Math.max(0.115, Math.min(Math.abs(lShoulderX), Math.abs(rShoulderX)) * 0.92);
   const vTmp = new THREE.Vector3();
-
-  const distPointToSeg = (
-    px: number,
-    py: number,
-    pz: number,
-    a?: RawBoneSnapshot,
-    b?: RawBoneSnapshot,
-  ): number => {
-    if (!a || !b) return Infinity;
-    const ax = a.worldBindPos.x;
-    const ay = a.worldBindPos.y;
-    const az = a.worldBindPos.z;
-    const abx = b.worldBindPos.x - ax;
-    const aby = b.worldBindPos.y - ay;
-    const abz = b.worldBindPos.z - az;
-    const abLenSq = abx * abx + aby * aby + abz * abz;
-    if (abLenSq < 1e-6) return Math.hypot(px - ax, py - ay, pz - az);
-    const t = THREE.MathUtils.clamp(
-      ((px - ax) * abx + (py - ay) * aby + (pz - az) * abz) / abLenSq,
-      0,
-      1,
-    );
-    return Math.hypot(px - (ax + abx * t), py - (ay + aby * t), pz - (az + abz * t));
-  };
-
+  const vBaseTmp = new THREE.Vector3();
   let maxVertY = -Infinity;
 
   sceneRoot.traverse((obj) => {
@@ -528,6 +516,14 @@ function measureExternalBodyMetrics(
     const posAttr = geom?.getAttribute('position');
     if (!(posAttr instanceof THREE.BufferAttribute)) return;
 
+    const skinIdxAttr = geom.getAttribute('skinIndex') as THREE.BufferAttribute | undefined;
+    const skinWtAttr = geom.getAttribute('skinWeight') as THREE.BufferAttribute | undefined;
+    const skelBones = (obj as THREE.SkinnedMesh).skeleton?.bones;
+    const skelIdxToNames: (VRMHumanBoneName[] | undefined)[] | null =
+      skelBones && skinIdxAttr && skinWtAttr
+        ? skelBones.map((b) => nodeToBoneNames.get(b))
+        : null;
+
     // Collect active morph targets (MakeHuman gender/weight/muscle/height deform GPU vertices in bind space)
     const morphPosAttrs = geom.morphAttributes?.position as THREE.BufferAttribute[] | undefined;
     const infl = obj.morphTargetInfluences;
@@ -545,13 +541,13 @@ function measureExternalBodyMetrics(
 
     const stride = posAttr.count > 28000 ? 2 : 1;
     for (let i = 0; i < posAttr.count; i += stride) {
-      let lx = posAttr.getX(i);
-      let ly = posAttr.getY(i);
-      let lz = posAttr.getZ(i);
+      const bx = posAttr.getX(i);
+      const by = posAttr.getY(i);
+      const bz = posAttr.getZ(i);
+      let lx = bx;
+      let ly = by;
+      let lz = bz;
       if (activeMorphs.length > 0) {
-        const bx = lx;
-        const by = ly;
-        const bz = lz;
         for (let mIdx = 0; mIdx < activeMorphs.length; mIdx++) {
           const { attr, w } = activeMorphs[mIdx];
           if (isRelMorph) {
@@ -569,31 +565,108 @@ function measureExternalBodyMetrics(
       const { x, y, z } = vTmp;
       if (y > maxVertY) maxVertY = y;
 
-      let region: 'torso' | 'arm' | 'leg' | 'head' = 'torso';
-      if (y >= neckPos.y + 0.03) {
-        region = 'head';
-      } else {
-        const armDist = Math.min(
-          distPointToSeg(x, y, z, rawBones.leftUpperArm, rawBones.leftLowerArm),
-          distPointToSeg(x, y, z, rawBones.leftLowerArm, rawBones.leftHand),
-          distPointToSeg(x, y, z, rawBones.rightUpperArm, rawBones.rightLowerArm),
-          distPointToSeg(x, y, z, rawBones.rightLowerArm, rawBones.rightHand),
-        );
-        const isOutsideTorsoWidth =
-          Math.abs(x) > armCutX && (y > spinePos.y + 0.02 || Math.abs(x) > Math.max(0.20, armCutX * 1.18));
-        if (
-          y < neckPos.y + 0.05 &&
-          y > hipsPos.y - 0.38 &&
-          (isOutsideTorsoWidth || (armDist < 0.135 && Math.abs(x) > armCutX * 0.80))
-        ) {
-          region = 'arm';
-        } else if (y < hipsPos.y - 0.04) {
-          region = 'leg';
+      if (skelIdxToNames && skinIdxAttr && skinWtAttr && activeMorphs.length > 0) {
+        vBaseTmp.set(bx, by, bz).applyMatrix4(bindMat);
+        const ddx = x - vBaseTmp.x;
+        const ddy = y - vBaseTmp.y;
+        const ddz = z - vBaseTmp.z;
+        for (let k = 0; k < 4; k++) {
+          const wt = skinWtAttr.getComponent(i, k);
+          if (wt <= 0.15) continue;
+          const bIdx = skinIdxAttr.getComponent(i, k);
+          const mappedNames = skelIdxToNames[bIdx];
+          if (!mappedNames) continue;
+          for (const bName of mappedNames) {
+            const acc = boneDeltaSums.get(bName);
+            if (acc) {
+              acc.dx += ddx * wt;
+              acc.dy += ddy * wt;
+              acc.dz += ddz * wt;
+              acc.wSum += wt;
+            }
+          }
         }
       }
-      bodyVerts.push({ x, y, z, region });
+
+      rawVerts.push({ x, y, z, region: 'torso' });
     }
   });
+
+  // Resolve exact morphed joint positions for every skeleton bone
+  const morphedBonePos: Partial<Record<VRMHumanBoneName, THREE.Vector3>> = {};
+  for (const bName of Object.keys(rawBones) as VRMHumanBoneName[]) {
+    const snap = rawBones[bName];
+    if (!snap) continue;
+    const acc = boneDeltaSums.get(bName);
+    const pos = snap.worldBindPos.clone();
+    if (acc && acc.wSum > 0.2) {
+      pos.x += acc.dx / acc.wSum;
+      pos.y += acc.dy / acc.wSum;
+      pos.z += acc.dz / acc.wSum;
+    }
+    morphedBonePos[bName] = pos;
+  }
+
+  const hipsPos = morphedBonePos.hips?.clone() ?? new THREE.Vector3(0, 0.94, 0);
+  const spinePos = morphedBonePos.spine?.clone() ?? new THREE.Vector3(0, 1.03, 0);
+  const chestPos = morphedBonePos.chest?.clone() ?? new THREE.Vector3(0, 1.12, 0);
+  const neckPos = morphedBonePos.neck?.clone() ?? new THREE.Vector3(0, 1.41, 0);
+  const rawHeadPos = morphedBonePos.head?.clone() ?? new THREE.Vector3(0, 1.50, 0);
+
+  const lShoulderX = morphedBonePos.leftUpperArm?.x ?? 0.17;
+  const rShoulderX = morphedBonePos.rightUpperArm?.x ?? -0.17;
+  const armCutX = Math.max(0.115, Math.min(Math.abs(lShoulderX), Math.abs(rShoulderX)) * 0.92);
+
+  const distPointToSeg = (
+    px: number,
+    py: number,
+    pz: number,
+    a?: THREE.Vector3,
+    b?: THREE.Vector3,
+  ): number => {
+    if (!a || !b) return Infinity;
+    const ax = a.x;
+    const ay = a.y;
+    const az = a.z;
+    const abx = b.x - ax;
+    const aby = b.y - ay;
+    const abz = b.z - az;
+    const abLenSq = abx * abx + aby * aby + abz * abz;
+    if (abLenSq < 1e-6) return Math.hypot(px - ax, py - ay, pz - az);
+    const t = THREE.MathUtils.clamp(
+      ((px - ax) * abx + (py - ay) * aby + (pz - az) * abz) / abLenSq,
+      0,
+      1,
+    );
+    return Math.hypot(px - (ax + abx * t), py - (ay + aby * t), pz - (az + abz * t));
+  };
+
+  const bodyVerts = rawVerts;
+  for (let i = 0; i < bodyVerts.length; i++) {
+    const v = bodyVerts[i];
+    if (v.y >= neckPos.y + 0.03) {
+      v.region = 'head';
+    } else {
+      const armDist = Math.min(
+        distPointToSeg(v.x, v.y, v.z, morphedBonePos.leftUpperArm, morphedBonePos.leftLowerArm),
+        distPointToSeg(v.x, v.y, v.z, morphedBonePos.leftLowerArm, morphedBonePos.leftHand),
+        distPointToSeg(v.x, v.y, v.z, morphedBonePos.rightUpperArm, morphedBonePos.rightLowerArm),
+        distPointToSeg(v.x, v.y, v.z, morphedBonePos.rightLowerArm, morphedBonePos.rightHand),
+      );
+      const isOutsideTorsoWidth =
+        Math.abs(v.x) > armCutX &&
+        (v.y > spinePos.y + 0.02 || Math.abs(v.x) > Math.max(0.20, armCutX * 1.18));
+      if (
+        v.y < neckPos.y + 0.05 &&
+        v.y > hipsPos.y - 0.38 &&
+        (isOutsideTorsoWidth || (armDist < 0.125 && Math.abs(v.x) > armCutX * 0.80))
+      ) {
+        v.region = 'arm';
+      } else if (v.y < hipsPos.y - 0.04) {
+        v.region = 'leg';
+      }
+    }
+  }
 
   if (rawHeadPos.y <= 0 && Number.isFinite(maxVertY)) {
     rawHeadPos.y = maxVertY - 0.16;
@@ -779,20 +852,18 @@ function measureExternalBodyMetrics(
     torsoSlices.push({ y: wy, cx, cz, rx, rzFront, rzBack, sectorRadii });
   }
 
-  // Strictly region-scoped & off-axis centered limb measurement (handles morphed vertices & calves/forearms cleanly!)
+  // Strictly region-scoped & morphed-bone-axis centered limb measurement (eliminates sleeve drooping!)
   const measureLimbSegment = (
-    startSnap: RawBoneSnapshot | undefined,
-    endSnap: RawBoneSnapshot | undefined,
+    p0: THREE.Vector3 | undefined,
+    p1: THREE.Vector3 | undefined,
     regionFilter: 'arm' | 'leg',
     sideSign: 1 | -1,
     fallbackR: number,
     fallbackLen: number,
   ): LimbProfileSample => {
-    if (!startSnap || !endSnap) {
+    if (!p0 || !p1) {
       return { length: fallbackLen, radii: [fallbackR, fallbackR * 0.9, fallbackR * 0.82, fallbackR * 0.74] };
     }
-    const p0 = startSnap.worldBindPos;
-    const p1 = endSnap.worldBindPos;
     const axis = p1.clone().sub(p0);
     const length = Math.max(0.14, axis.length());
     axis.normalize();
@@ -810,7 +881,7 @@ function measureExternalBodyMetrics(
       const proj = dx * axis.x + dy * axis.y + dz * axis.z;
       if (proj < -0.025 || proj > length + 0.018) return false;
       const radial = Math.hypot(dx - axis.x * proj, dy - axis.y * proj, dz - axis.z * proj);
-      return radial < fallbackR * 3.4;
+      return radial < fallbackR * (regionFilter === 'arm' ? 1.95 : 2.55);
     });
 
     const bands = 5;
@@ -820,8 +891,8 @@ function measureExternalBodyMetrics(
 
     for (let b = 0; b < bands; b++) {
       const targetProj =
-        b === 0 && regionFilter === 'arm' ? length * 0.08 : (b / (bands - 1)) * length;
-      const bandWindow = b === 0 || b === bands - 1 ? length * 0.14 : length * 0.19;
+        b === 0 && regionFilter === 'arm' ? length * 0.10 : (b / (bands - 1)) * length;
+      const bandWindow = b === 0 || b === bands - 1 ? length * 0.13 : length * 0.18;
       const bandPerps: [number, number, number][] = [];
       for (const v of segVerts) {
         const dx = v.x - p0.x;
@@ -858,12 +929,17 @@ function measureExternalBodyMetrics(
         const centeredDists = bandPerps
           .map(([px, py, pz]) => Math.hypot(px - cx, py - cy, pz - cz))
           .sort((a, c) => a - c);
-        const r99 = centeredDists[Math.min(centeredDists.length - 1, Math.floor(centeredDists.length * 0.99))];
-        const maxMult = regionFilter === 'arm' ? (b === 0 ? 1.32 : 1.50) : 1.85;
-        radii.push(THREE.MathUtils.clamp(r99, fallbackR * 0.78, fallbackR * maxMult));
+        const pct = regionFilter === 'arm' ? 0.88 : 0.90;
+        const rSample = centeredDists[Math.min(centeredDists.length - 1, Math.floor(centeredDists.length * pct))];
+        const maxMult = regionFilter === 'arm' ? (b === 0 ? 1.15 : 1.16) : 1.32;
+        radii.push(THREE.MathUtils.clamp(rSample, fallbackR * 0.74, fallbackR * maxMult));
 
         perpTmp.set(cx, cy, cz).applyQuaternion(pivotInvQuat);
-        localOffsets.push([perpTmp.x, perpTmp.y, perpTmp.z]);
+        localOffsets.push([
+          THREE.MathUtils.clamp(perpTmp.x, -0.022, 0.022),
+          0,
+          THREE.MathUtils.clamp(perpTmp.z, -0.022, 0.022),
+        ]);
       } else {
         const taper = 1 - (b / (bands - 1)) * 0.24;
         radii.push(fallbackR * taper);
@@ -873,50 +949,49 @@ function measureExternalBodyMetrics(
     return { length, radii, localOffsets };
   };
 
-  // Measure body segment ratios
+  // Measure body segment ratios using morphed positions
   const torsoLen = Math.max(0.28, neckPos.y - hipsPos.y);
   const torsoScale = THREE.MathUtils.clamp(torsoLen / 0.44, 0.78, 1.32);
 
   const shoulderSpan = Math.max(0.22, Math.abs(lShoulderX - rShoulderX));
   const shoulderScale = THREE.MathUtils.clamp(shoulderSpan / 0.32, 0.78, 1.35);
 
-  const lHipX = rawBones.leftUpperLeg?.worldBindPos.x ?? 0.1;
-  const rHipX = rawBones.rightUpperLeg?.worldBindPos.x ?? -0.1;
+  const lHipX = morphedBonePos.leftUpperLeg?.x ?? 0.1;
+  const rHipX = morphedBonePos.rightUpperLeg?.x ?? -0.1;
   const hipSpan = Math.max(0.12, Math.abs(lHipX - rHipX));
   const hipScale = THREE.MathUtils.clamp(hipSpan / 0.185, 0.80, 1.35);
 
-  const lHandPos = rawBones.leftHand?.worldBindPos;
-  const lArmPos = rawBones.leftUpperArm?.worldBindPos;
+  const lHandPos = morphedBonePos.leftHand;
+  const lArmPos = morphedBonePos.leftUpperArm;
   const armLen = lHandPos && lArmPos ? lHandPos.distanceTo(lArmPos) : 0.48;
   const armLenScale = THREE.MathUtils.clamp(armLen / 0.48, 0.75, 1.35);
 
-  const lLegPos = rawBones.leftUpperLeg?.worldBindPos;
-  const lKneePos = rawBones.leftLowerLeg?.worldBindPos;
-  const lFootPos = rawBones.leftFoot?.worldBindPos;
+  const lLegPos = morphedBonePos.leftUpperLeg;
+  const lKneePos = morphedBonePos.leftLowerLeg;
+  const lFootPos = morphedBonePos.leftFoot;
   const thighLen = lLegPos && lKneePos ? Math.max(0.26, lLegPos.distanceTo(lKneePos)) : 0.40;
   const shinLen = lKneePos && lFootPos ? Math.max(0.26, lKneePos.distanceTo(lFootPos)) : 0.40;
 
   const limbs = {
-    leftUpperArm: measureLimbSegment(rawBones.leftUpperArm, rawBones.leftLowerArm, 'arm', 1, 0.052, 0.25),
-    leftLowerArm: measureLimbSegment(rawBones.leftLowerArm, rawBones.leftHand, 'arm', 1, 0.042, 0.23),
-    rightUpperArm: measureLimbSegment(rawBones.rightUpperArm, rawBones.rightLowerArm, 'arm', -1, 0.052, 0.25),
-    rightLowerArm: measureLimbSegment(rawBones.rightLowerArm, rawBones.rightHand, 'arm', -1, 0.042, 0.23),
-    leftUpperLeg: measureLimbSegment(rawBones.leftUpperLeg, rawBones.leftLowerLeg, 'leg', 1, 0.078, thighLen),
-    leftLowerLeg: measureLimbSegment(rawBones.leftLowerLeg, rawBones.leftFoot, 'leg', 1, 0.054, shinLen),
-    rightUpperLeg: measureLimbSegment(rawBones.rightUpperLeg, rawBones.rightLowerLeg, 'leg', -1, 0.078, thighLen),
-    rightLowerLeg: measureLimbSegment(rawBones.rightLowerLeg, rawBones.rightFoot, 'leg', -1, 0.054, shinLen),
+    leftUpperArm: measureLimbSegment(morphedBonePos.leftUpperArm, morphedBonePos.leftLowerArm, 'arm', 1, 0.048, 0.25),
+    leftLowerArm: measureLimbSegment(morphedBonePos.leftLowerArm, morphedBonePos.leftHand, 'arm', 1, 0.038, 0.23),
+    rightUpperArm: measureLimbSegment(morphedBonePos.rightUpperArm, morphedBonePos.rightLowerArm, 'arm', -1, 0.048, 0.25),
+    rightLowerArm: measureLimbSegment(morphedBonePos.rightLowerArm, morphedBonePos.rightHand, 'arm', -1, 0.038, 0.23),
+    leftUpperLeg: measureLimbSegment(morphedBonePos.leftUpperLeg, morphedBonePos.leftLowerLeg, 'leg', 1, 0.074, thighLen),
+    leftLowerLeg: measureLimbSegment(morphedBonePos.leftLowerLeg, morphedBonePos.leftFoot, 'leg', 1, 0.052, shinLen),
+    rightUpperLeg: measureLimbSegment(morphedBonePos.rightUpperLeg, morphedBonePos.rightLowerLeg, 'leg', -1, 0.074, thighLen),
+    rightLowerLeg: measureLimbSegment(morphedBonePos.rightLowerLeg, morphedBonePos.rightFoot, 'leg', -1, 0.052, shinLen),
   };
 
-  const measureFootBounds = (footSnap: RawBoneSnapshot | undefined, sideSign: 1 | -1): FootBoundsSample | undefined => {
-    if (!footSnap) return undefined;
-    const fp = footSnap.worldBindPos;
+  const measureFootBounds = (fp: THREE.Vector3 | undefined, sideSign: 1 | -1): FootBoundsSample | undefined => {
+    if (!fp) return undefined;
     const verts = bodyVerts.filter(
       (v) =>
         v.region === 'leg' &&
         (sideSign > 0 ? v.x > 0.01 : v.x < -0.01) &&
-        v.y <= fp.y + 0.045 &&
-        Math.abs(v.x - fp.x) < 0.14 &&
-        Math.abs(v.z - fp.z) < 0.28,
+        v.y <= fp.y + 0.036 &&
+        Math.abs(v.x - fp.x) < 0.115 &&
+        Math.abs(v.z - fp.z) < 0.26,
     );
     if (verts.length < 8) return undefined;
     let minX = Infinity;
@@ -940,29 +1015,29 @@ function measureExternalBodyMetrics(
   };
 
   const footBounds = {
-    left: measureFootBounds(rawBones.leftFoot, 1),
-    right: measureFootBounds(rawBones.rightFoot, -1),
+    left: measureFootBounds(morphedBonePos.leftFoot, 1),
+    right: measureFootBounds(morphedBonePos.rightFoot, -1),
   };
 
-  // Measure anatomical shoulder ridge contours from collarbone out to outer-arm deltoid
+  // Measure anatomical shoulder ridge contours from collarbone out to morphed outer-arm deltoid
   const measureShoulderRidge = (sideSign: 1 | -1): ShoulderSliceSample[] => {
-    const armSnap = sideSign > 0 ? rawBones.leftUpperArm : rawBones.rightUpperArm;
-    const shX = Math.abs((armSnap?.worldBindPos.x ?? sideSign * 0.17) - chestPos.x);
-    const shY = armSnap?.worldBindPos.y ?? neckPos.y - 0.092;
-    const minBandY = shY - 0.036;
-    const maxBandY = neckPos.y + 0.056;
+    const armPos = sideSign > 0 ? morphedBonePos.leftUpperArm : morphedBonePos.rightUpperArm;
+    const shX = Math.abs((armPos?.x ?? sideSign * 0.17) - chestPos.x);
+    const shY = armPos?.y ?? neckPos.y - 0.092;
+    const minBandY = shY - 0.048;
+    const maxBandY = neckPos.y + 0.032;
     const xStations = [
-      0.052,
-      0.088,
+      0.056,
+      0.092,
       Math.min(shX * 0.78, 0.128),
       Math.max(shX * 0.94, 0.158),
-      Math.max(shX + 0.018, 0.188),
+      Math.max(shX + 0.022, 0.186),
     ];
     const out: ShoulderSliceSample[] = [];
 
     for (let s = 0; s < xStations.length; s++) {
       const targetX = sideSign * xStations[s];
-      const maxAllowY = neckPos.y + (s === 0 ? 0.050 : s === 1 ? 0.038 : 0.025);
+      const maxAllowY = neckPos.y + (s === 0 ? 0.024 : s === 1 ? 0.014 : 0.008);
       const bandVerts = bodyVerts.filter(
         (v) =>
           (v.region === 'torso' || v.region === 'arm') &&
@@ -982,21 +1057,21 @@ function measureExternalBodyMetrics(
           if (v.z > maxZ) maxZ = v.z;
         }
         const isOuter = s >= xStations.length - 2;
-        const maxRy = isOuter ? 0.074 : 0.102;
+        const maxRy = isOuter ? 0.064 : 0.072;
         out.push({
           x: targetX,
           cy: (minY + maxY) * 0.5,
           cz: (minZ + maxZ) * 0.5,
           ry: THREE.MathUtils.clamp((maxY - minY) * 0.52, 0.044, maxRy),
-          rz: THREE.MathUtils.clamp((maxZ - minZ) * 0.52, 0.056, isOuter ? 0.080 : 0.130),
+          rz: THREE.MathUtils.clamp((maxZ - minZ) * 0.52, 0.056, isOuter ? 0.076 : 0.104),
         });
       } else {
         out.push({
           x: targetX,
-          cy: THREE.MathUtils.lerp(neckPos.y - 0.02, shY + 0.008, s / (xStations.length - 1)),
-          cz: chestPos.z + 0.015,
-          ry: 0.058,
-          rz: 0.084,
+          cy: THREE.MathUtils.lerp(neckPos.y - 0.02, shY + 0.004, s / (xStations.length - 1)),
+          cz: chestPos.z + 0.012,
+          ry: 0.052,
+          rz: 0.076,
         });
       }
     }
@@ -1022,6 +1097,7 @@ function measureExternalBodyMetrics(
       spinePos,
       chestPos,
       neckPos,
+      morphedBonePos,
       torsoSlices,
       shoulderSlices,
       footBounds,
@@ -1173,8 +1249,8 @@ function buildRecoloredTexture(
       const b = src[i + 2] / 255;
       const lum = 0.299 * r + 0.587 * g + 0.114 * b;
       const warmth = Math.max(0, r - (g + b) * 0.5);
-      const rel = THREE.MathUtils.clamp(lum / refLum, 0.35, 1.18);
-      dst[i] = Math.min(255, Math.round((tR * rel + warmth * 0.16) * 255));
+      const rel = THREE.MathUtils.clamp(lum / refLum, 0.35, 1.04);
+      dst[i] = Math.min(255, Math.round((tR * rel + warmth * 0.14) * 255));
       dst[i + 1] = Math.min(255, Math.round(tG * rel * 255));
       dst[i + 2] = Math.min(255, Math.round(tB * rel * 255));
       dst[i + 3] = a;
@@ -1267,11 +1343,22 @@ function applyVividMaterialOverride(
   const anyMat = mat as THREE.Material & {
     color?: THREE.Color;
     shadeColorFactor?: THREE.Color;
+    roughness?: number;
+    envMapIntensity?: number;
+    clearcoat?: number;
     map?: THREE.Texture | null;
     shadeMultiplyTexture?: THREE.Texture | null;
     needsUpdate?: boolean;
   };
   if (!anyMat.color) return;
+
+  if (mode === 'eye') {
+    if (typeof anyMat.roughness === 'number') anyMat.roughness = 0.07;
+    if (typeof anyMat.envMapIntensity === 'number') anyMat.envMapIntensity = 0.85;
+  } else if (mode === 'skin') {
+    if (typeof anyMat.roughness === 'number') anyMat.roughness = 0.74;
+    if (typeof anyMat.envMapIntensity === 'number') anyMat.envMapIntensity = 0.26;
+  }
 
   const target = new THREE.Color(hexColor);
   if (snap.hasTextureMap && snap.baseMap) {
@@ -1309,7 +1396,7 @@ export function applyExternalVrmMaterials(
   const isWhiteClay = config.skinColor.toLowerCase() === '#ffffff' || config.skinColor.toLowerCase() === '#f8fafc';
 
   ctx.materials.forEach((snap, mat) => {
-    const anyMat = mat as THREE.Material & { roughness?: number };
+    const anyMat = mat as THREE.Material & { roughness?: number; envMapIntensity?: number };
 
     // Toggle original clothing visibility when user swaps to KARINS 3D outfits
     if (!useOriginalOutfit && (snap.category === 'topOutfit' || snap.category === 'bottomOutfit' || snap.category === 'shoes')) {
@@ -1339,7 +1426,14 @@ export function applyExternalVrmMaterials(
         } else {
           mat.visible = true;
           if (overrides.hair || isBlankInternetBase) {
-            applyVividMaterialOverride(mat, snap, config.hairColor, 'vivid');
+            const hCol = new THREE.Color(config.hairColor);
+            const hLum = 0.299 * hCol.r + 0.587 * hCol.g + 0.114 * hCol.b;
+            const browHex =
+              hLum > 0.36
+                ? `#${hCol.clone().lerp(new THREE.Color('#271e24'), THREE.MathUtils.clamp((hLum - 0.28) * 1.15, 0.45, 0.72)).getHexString()}`
+                : config.hairColor;
+            applyVividMaterialOverride(mat, snap, browHex, 'vivid');
+            if (typeof anyMat.envMapIntensity === 'number') anyMat.envMapIntensity = 0.22;
           } else {
             restoreOriginalMaterial(mat, snap);
           }
@@ -1351,7 +1445,8 @@ export function applyExternalVrmMaterials(
         } else {
           mat.visible = true;
           if (overrides.hair || isBlankInternetBase) {
-            applyVividMaterialOverride(mat, snap, '#14141d', 'vivid');
+            applyVividMaterialOverride(mat, snap, '#101018', 'vivid');
+            if (typeof anyMat.envMapIntensity === 'number') anyMat.envMapIntensity = 0.2;
           } else {
             restoreOriginalMaterial(mat, snap);
           }
@@ -1368,6 +1463,7 @@ export function applyExternalVrmMaterials(
       case 'skin':
         if (isBlankInternetBase && isWhiteClay) {
           applyNeutralClayLook(mat, '#eaeef4');
+          if (typeof anyMat.envMapIntensity === 'number') anyMat.envMapIntensity = 0.38;
         } else if (overrides.skin || isBlankInternetBase) {
           applyVividMaterialOverride(mat, snap, config.skinColor, 'skin');
         } else {
@@ -1393,6 +1489,9 @@ export function applyExternalVrmMaterials(
         } else {
           mat.visible = true;
           restoreOriginalMaterial(mat, snap);
+          if (snap.isCornea && typeof anyMat.roughness === 'number') {
+            anyMat.roughness = 0.05;
+          }
         }
         break;
       case 'topOutfit':
@@ -1508,29 +1607,29 @@ function setMakeHumanMorphs(
     setMorph('breast_cup_max', 0);
   }
 
-  // Face shape & jaw morphs
-  let cheek = 0;
-  let jaw = (config.jawWidth - 1) * 1.65;
-  let chin = 0;
+  // Face shape & jaw morphs (crisp anime V-line aesthetics)
+  let cheek = -0.10;
+  let jaw = (config.jawWidth - 1) * 1.65 - 0.22;
+  let chin = 0.24;
   let forehead = 0;
   if (config.faceShape === 'round') {
     cheek = 0.72;
-    jaw += 0.42;
+    jaw = (config.jawWidth - 1) * 1.65 + 0.42;
     chin = -0.35;
     forehead = 0.28;
   } else if (config.faceShape === 'sharp') {
-    cheek = -0.32;
-    jaw -= 0.75;
-    chin = 0.58;
+    cheek = -0.36;
+    jaw = (config.jawWidth - 1) * 1.65 - 0.85;
+    chin = 0.64;
   } else if (config.faceShape === 'oval') {
-    cheek = 0.22;
-    jaw -= 0.35;
+    cheek = 0.20;
+    jaw = (config.jawWidth - 1) * 1.65 - 0.35;
     chin = 0.28;
   } else if (config.faceShape === 'heart') {
-    forehead = 0.58;
-    cheek = 0.52;
-    jaw -= 0.72;
-    chin = 0.35;
+    forehead = 0.56;
+    cheek = 0.46;
+    jaw = (config.jawWidth - 1) * 1.65 - 0.80;
+    chin = 0.42;
   }
   setBipolar('face_cheekbones_decr', 'face_cheekbones_incr', cheek);
   setBipolar('face_jaw_width_decr', 'face_jaw_width_incr', jaw);
@@ -1657,7 +1756,7 @@ function applyMakeHumanFacialDeformations(
         const cy = 1.553;
         const cz = 0.122;
         const eyeScale =
-          (0.86 + config.eyeSize * 0.36) * (side > 0 ? config.leftEyeSize : config.rightEyeSize);
+          (0.95 + config.eyeSize * 0.40) * (side > 0 ? config.leftEyeSize : config.rightEyeSize);
         let nx = cx + (ox - cx) * eyeScale + side * eyeGapX;
         let ny = cy + (oy - cy) * eyeScale + eyeShiftY;
         const nz = cz + (oz - cz) * eyeScale;
@@ -2036,18 +2135,32 @@ export function buildExternalLowerGarments(options: {
     includeShoes = true,
   } = options;
 
-  const pantsMat = new THREE.MeshStandardMaterial({
-    color: new THREE.Color(pantsColor),
+  const pColor = new THREE.Color(pantsColor);
+  const pantsMat = new THREE.MeshPhysicalMaterial({
+    color: pColor,
     roughness: 0.62,
     metalness: 0.05,
+    normalMap: getSharedFabricNormalMap(),
+    normalScale: new THREE.Vector2(0.32, 0.32),
     bumpMap: getSharedFabricWrinklesBumpMap(),
-    bumpScale: 0.0036,
+    bumpScale: 0.0038,
+    sheen: 0.36,
+    sheenRoughness: 0.68,
+    sheenColor: pColor.clone().lerp(new THREE.Color('#ffffff'), 0.24),
     side: THREE.DoubleSide,
   });
-  const bootMat = new THREE.MeshStandardMaterial({
+  const leatherMaps = getSharedLeatherMaps();
+  const isTextileShoe = shoesStyle === 'sneakers';
+  const bootMat = new THREE.MeshPhysicalMaterial({
     color: new THREE.Color(shoesColor),
-    roughness: 0.42,
-    metalness: 0.14,
+    roughness: isTextileShoe ? 0.58 : 0.40,
+    metalness: isTextileShoe ? 0.05 : 0.14,
+    bumpMap: isTextileShoe ? getSharedFabricWrinklesBumpMap() : leatherMaps.bumpMap,
+    bumpScale: 0.004,
+    roughnessMap: isTextileShoe ? undefined : leatherMaps.roughnessMap,
+    clearcoat: isTextileShoe ? 0.0 : 0.22,
+    clearcoatRoughness: 0.36,
+    sheen: isTextileShoe ? 0.35 : 0.08,
     side: THREE.DoubleSide,
   });
   const soleMat = new THREE.MeshStandardMaterial({
@@ -2056,10 +2169,13 @@ export function buildExternalLowerGarments(options: {
     metalness: 0.05,
     side: THREE.DoubleSide,
   });
-  const accentMat = new THREE.MeshStandardMaterial({
+  const accentMat = new THREE.MeshPhysicalMaterial({
     color: new THREE.Color(accentColor),
-    roughness: 0.25,
-    metalness: 0.78,
+    roughness: 0.24,
+    metalness: 0.88,
+    roughnessMap: getSharedBrushedMetalRoughnessMap(),
+    anisotropy: 0.72,
+    clearcoat: 0.14,
   });
 
   const hipsPelvisPants = new THREE.Group();
@@ -2071,21 +2187,39 @@ export function buildExternalLowerGarments(options: {
   const leftFootBoot = new THREE.Group();
   const rightFootBoot = new THREE.Group();
 
-  const legWiden = pantsStyle === 'relaxed' ? 1.24 : pantsStyle === 'cargo' ? 1.15 : 1.05;
-  const clrThigh = pantsStyle === 'relaxed' ? 0.020 : pantsStyle === 'cargo' ? 0.017 : 0.015;
-  const clrShin = pantsStyle === 'relaxed' ? 0.020 : 0.015;
+  const legWiden =
+    pantsStyle === 'relaxed'
+      ? 1.18
+      : pantsStyle === 'cargo'
+        ? 1.11
+        : pantsStyle === 'shorts'
+          ? 1.02
+          : 1.04;
+  const clrThigh =
+    pantsStyle === 'relaxed'
+      ? 0.015
+      : pantsStyle === 'cargo'
+        ? 0.013
+        : pantsStyle === 'shorts'
+          ? 0.009
+          : 0.012;
+  const clrShin = pantsStyle === 'relaxed' ? 0.016 : 0.012;
 
   if (includePants) {
-    // Sleek pelvis / waistband bridge shell inside hips space (no horizontal hip shelf)
+    // Sleek pelvis / waistband bridge shell inside hips space (kept compact above skirt drop when skirt is active)
     const slices = bodyMetrics.torsoSlices;
     const hipsPos = bodyMetrics.hipsPos;
     if (slices.length >= 2) {
-      const pelvisHeights = [hipsPos.y - 0.042, hipsPos.y + 0.012, hipsPos.y + 0.072];
+      const pelvisHeights =
+        pantsStyle === 'skirt'
+          ? [hipsPos.y + 0.004, hipsPos.y + 0.036, hipsPos.y + 0.072]
+          : [hipsPos.y - 0.082, hipsPos.y - 0.020, hipsPos.y + 0.026, hipsPos.y + 0.076];
       const segs = slices[0].sectorRadii.length;
       const positions: number[] = [];
       const uvs: number[] = [];
       const indices: number[] = [];
-      const clrPelvis = 0.012;
+      const clrPelvis =
+        pantsStyle === 'skirt' ? 0.008 : pantsStyle === 'relaxed' ? 0.015 : 0.012;
 
       for (let i = 0; i < pelvisHeights.length; i++) {
         const wy = pelvisHeights[i];
@@ -2121,31 +2255,38 @@ export function buildExternalLowerGarments(options: {
       const pelvisMesh = new THREE.Mesh(pelvisGeom, pantsMat);
       pelvisMesh.castShadow = true;
       hipsPelvisPants.add(pelvisMesh);
+
+      // Sleek anatomical crotch gusset bridging cleanly between pelvis & both thighs (eliminates groin skin gap across all heights!)
+      if (pantsStyle !== 'skirt') {
+        const gusset = new THREE.Mesh(new THREE.BoxGeometry(0.165, 0.125, 0.172), pantsMat);
+        gusset.position.set(0, -0.068, 0.004);
+        gusset.castShadow = true;
+        hipsPelvisPants.add(gusset);
+      }
     }
 
     if (pantsStyle !== 'skirt') {
       const lProf = bodyMetrics.limbs.leftUpperLeg;
       const rProf = bodyMetrics.limbs.rightUpperLeg;
-      const thighLenFactor = pantsStyle === 'shorts' ? 0.56 : 1.03;
+      const thighLenFactor = pantsStyle === 'shorts' ? 0.50 : 1.03;
 
-      for (const [tg, prof] of [
-        [leftThighPants, lProf],
-        [rightThighPants, rProf],
-      ] as [THREE.Group, LimbProfileSample | undefined][]) {
+      for (const [tg, prof, side] of [
+        [leftThighPants, lProf, 1],
+        [rightThighPants, rProf, -1],
+      ] as [THREE.Group, LimbProfileSample | undefined, number][]) {
         tg.name = 'CustomOutfitExtLeg';
-        const rawRadii = prof?.radii ?? [0.082, 0.076, 0.07, 0.064, 0.058];
+        const rawRadii = prof?.radii ?? [0.074, 0.068, 0.062, 0.056, 0.050];
         const segLen = (prof?.length ?? bodyMetrics.thighLen) * thighLenFactor;
         const baseRadii = pantsStyle === 'shorts' ? rawRadii.slice(0, 3) : [...rawRadii];
-        // Match top thigh rings tightly to pelvis so relaxed/cargo trousers drape downward without poking sideways through coats
         const usedRadii = baseRadii.map((r, idx) =>
           idx === 0
-            ? (r / Math.max(1, legWiden)) * 0.94
+            ? r * 1.02
             : idx === 1
-              ? r * (0.86 + 0.10 / Math.max(1, legWiden))
+              ? r * (0.94 + 0.06 / Math.max(1, legWiden))
               : r,
         );
         const usedOffsets = pantsStyle === 'shorts' ? prof?.localOffsets?.slice(0, 3) : prof?.localOffsets;
-        const geom = createTaperedLimbTube(usedRadii, segLen, clrThigh * 0.88, legWiden, 24, 0.004, usedOffsets);
+        const geom = createTaperedLimbTube(usedRadii, segLen, clrThigh, legWiden, 24, 0.012, usedOffsets);
         const mesh = new THREE.Mesh(geom, pantsMat);
         mesh.castShadow = true;
         mesh.receiveShadow = true;
@@ -2153,17 +2294,17 @@ export function buildExternalLowerGarments(options: {
 
         const offTop = usedOffsets?.[0] ?? [0, 0, 0];
         const topCap = new THREE.Mesh(
-          new THREE.SphereGeometry(usedRadii[0] * Math.min(legWiden, 1.02) * 0.90 + clrThigh * 0.35, 16, 12),
+          new THREE.SphereGeometry(usedRadii[0] * Math.min(legWiden, 1.08) + clrThigh * 0.4, 16, 12),
           pantsMat,
         );
-        topCap.scale.set(0.82, 0.32, 0.82);
-        topCap.position.set(offTop[0], offTop[1] - 0.016, offTop[2]);
+        topCap.scale.set(1.06, 0.52, 1.06);
+        topCap.position.set(offTop[0] - side * 0.012, offTop[1] + 0.004, offTop[2] + 0.004);
         tg.add(topCap);
 
         if (pantsStyle !== 'shorts') {
           const offBot = usedOffsets?.[usedOffsets.length - 1] ?? [0, 0, 0];
           const kneeCap = new THREE.Mesh(
-            new THREE.SphereGeometry((usedRadii[usedRadii.length - 1] * legWiden + clrThigh) * 1.01, 16, 12),
+            new THREE.SphereGeometry((usedRadii[usedRadii.length - 1] * legWiden + clrThigh) * 0.98, 16, 12),
             pantsMat,
           );
           kneeCap.position.set(offBot[0], -segLen * 0.97 + offBot[1], offBot[2]);
@@ -2179,7 +2320,7 @@ export function buildExternalLowerGarments(options: {
           [rightShinPants, rShin],
         ] as [THREE.Group, LimbProfileSample | undefined][]) {
           sg.name = 'CustomOutfitExtLeg';
-          const radii = prof?.radii ?? [0.058, 0.054, 0.049, 0.044, 0.039];
+          const radii = prof?.radii ?? [0.054, 0.050, 0.045, 0.040, 0.036];
           const segLen = (prof?.length ?? bodyMetrics.shinLen) * 0.95;
           const geom = createTaperedLimbTube(
             radii,
@@ -2200,43 +2341,134 @@ export function buildExternalLowerGarments(options: {
   }
 
   if (includeShoes) {
+    // Sleek sculpted curved outsole + 7-station sloped anatomical shoe upper (zero boxy toe blocks!)
+    const createSoleGeom = (w: number, len: number, h: number): THREE.BufferGeometry => {
+      const hw = w * 0.5;
+      const hl = len * 0.5;
+      const heelW = hw * 0.78;
+      const toeW = hw * 0.68;
+      const shape = new THREE.Shape();
+      shape.moveTo(0, -hl);
+      shape.bezierCurveTo(heelW * 0.92, -hl, hw, -hl * 0.42, hw, hl * 0.14);
+      shape.bezierCurveTo(hw, hl * 0.68, toeW * 0.9, hl, 0, hl);
+      shape.bezierCurveTo(-toeW * 0.9, hl, -hw, hl * 0.68, -hw, hl * 0.14);
+      shape.bezierCurveTo(-hw, -hl * 0.42, -heelW * 0.92, -hl, 0, -hl);
+
+      const bevel = 0.002;
+      const depth = Math.max(0.004, h - bevel * 2);
+      const geom = new THREE.ExtrudeGeometry(shape, {
+        depth,
+        bevelEnabled: true,
+        bevelThickness: bevel,
+        bevelSize: bevel,
+        bevelSegments: 2,
+        curveSegments: 14,
+      });
+      geom.rotateX(Math.PI / 2);
+      geom.translate(0, depth + bevel, 0);
+      geom.computeVertexNormals();
+      return geom;
+    };
+
+    const createSlopedShoeUpperGeom = (
+      cx: number,
+      yBase: number,
+      zBack: number,
+      zFront: number,
+      maxW: number,
+      collarH: number,
+      instepH: number,
+      toeH: number,
+    ): THREE.BufferGeometry => {
+      const stations = [
+        { t: 0.0, w: maxW * 0.28, h: collarH * 0.72 },
+        { t: 0.10, w: maxW * 0.44, h: collarH },
+        { t: 0.30, w: maxW * 0.47, h: collarH * 0.90 },
+        { t: 0.52, w: maxW * 0.50, h: instepH },
+        { t: 0.74, w: maxW * 0.52, h: Math.max(instepH * 0.78, toeH * 1.12) },
+        { t: 0.88, w: maxW * 0.48, h: toeH },
+        { t: 0.96, w: maxW * 0.36, h: toeH * 0.78 },
+        { t: 1.0, w: 0.012, h: 0.012 },
+      ];
+      const archSegs = 14;
+      const positions: number[] = [];
+      const uvs: number[] = [];
+      const indices: number[] = [];
+
+      for (let i = 0; i < stations.length; i++) {
+        const st = stations[i];
+        const z = THREE.MathUtils.lerp(zBack, zFront, st.t);
+        for (let j = 0; j <= archSegs; j++) {
+          const u = j / archSegs;
+          const theta = u * Math.PI;
+          const x = cx - Math.cos(theta) * st.w;
+          const y = yBase + Math.pow(Math.sin(theta), 0.56) * st.h;
+          positions.push(x, y, z);
+          uvs.push(u, st.t);
+        }
+      }
+
+      const stride = archSegs + 1;
+      for (let i = 0; i < stations.length - 1; i++) {
+        for (let j = 0; j < archSegs; j++) {
+          const a = i * stride + j;
+          const b = i * stride + j + 1;
+          const c = (i + 1) * stride + j + 1;
+          const d = (i + 1) * stride + j;
+          indices.push(a, d, b, b, d, c);
+        }
+      }
+
+      // Close rear heel seam cleanly
+      const backCenterIdx = positions.length / 3;
+      positions.push(cx, yBase + collarH * 0.34, zBack - 0.004);
+      uvs.push(0.5, 0);
+      for (let j = 0; j < archSegs; j++) {
+        indices.push(backCenterIdx, j, j + 1);
+      }
+
+      const geom = new THREE.BufferGeometry();
+      geom.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+      geom.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+      geom.setIndex(indices);
+      geom.computeVertexNormals();
+      return geom;
+    };
+
     for (const [sg, fg, shinProf, fBound] of [
       [leftShinPants, leftFootBoot, bodyMetrics.limbs.leftLowerLeg, bodyMetrics.footBounds?.left],
       [rightShinPants, rightFootBoot, bodyMetrics.limbs.rightLowerLeg, bodyMetrics.footBounds?.right],
     ] as [THREE.Group, THREE.Group, LimbProfileSample | undefined, FootBoundsSample | undefined][]) {
       fg.name = 'CustomOutfitExtLeg';
       const shinLen = shinProf?.length ?? bodyMetrics.shinLen;
-      const shinRadii = shinProf?.radii ?? [0.058, 0.056, 0.052, 0.046, 0.042];
+      const shinRadii = shinProf?.radii ?? [0.052, 0.048, 0.044, 0.040, 0.036];
       const shinOffs = shinProf?.localOffsets;
-      const ankleR = shinRadii[shinRadii.length - 1] + 0.010;
+      const ankleR = shinRadii[shinRadii.length - 1] + 0.008;
       const ankleOff = shinOffs?.[shinOffs.length - 1] ?? [0, 0, 0];
 
-      // Measured world-space bounds relative to ankle bone (handles MakeHuman forward toes seamlessly!)
       const fb = fBound ?? {
-        minX: -0.048,
-        maxX: 0.048,
-        minY: -0.088,
-        maxY: 0.020,
-        minZ: -0.055,
-        maxZ: 0.172,
+        minX: -0.046,
+        maxX: 0.046,
+        minY: -0.078,
+        maxY: 0.014,
+        minZ: -0.052,
+        maxZ: 0.162,
       };
       const padX = 0.011;
       const padZFront = 0.016;
-      const padZBack = 0.010;
-      const padYTop = 0.009;
-      const padYBot = 0.007;
+      const padZBack = 0.009;
+      const padYBot = 0.005;
 
       const xMin = fb.minX - padX;
       const xMax = fb.maxX + padX;
       const zMin = fb.minZ - padZBack;
       const zMax = fb.maxZ + padZFront;
       const yMin = fb.minY - padYBot;
-      const yMax = Math.max(fb.maxY + padYTop, yMin + 0.055);
 
       const footCx = (xMin + xMax) * 0.5;
-      const footW = Math.max(0.095, xMax - xMin);
+      const footW = THREE.MathUtils.clamp(xMax - xMin, 0.098, 0.132);
       const footCz = (zMin + zMax) * 0.5;
-      const footLen = Math.max(0.22, zMax - zMin);
+      const footLen = THREE.MathUtils.clamp(zMax - zMin, 0.215, 0.285);
 
       if (shoesStyle === 'tall') {
         const cuffRatio = 0.56;
@@ -2246,8 +2478,8 @@ export function buildExternalLowerGarments(options: {
         const shaftGeom = createTaperedLimbTube(
           shaftRadii,
           cuffH,
-          0.018,
-          1.08,
+          0.012,
+          1.03,
           22,
           0.006,
           shaftOffs,
@@ -2259,22 +2491,22 @@ export function buildExternalLowerGarments(options: {
 
         const topOff = shaftOffs?.[0] ?? [0, 0, 0];
         const strap = new THREE.Mesh(
-          new THREE.TorusGeometry((shaftRadii[0] * 1.08 + 0.020), 0.0045, 8, 22),
+          new THREE.TorusGeometry(shaftRadii[0] * 1.03 + 0.014, 0.004, 8, 22),
           accentMat,
         );
         strap.rotation.x = Math.PI / 2;
-        strap.position.set(topOff[0], -(shinLen - cuffH) - 0.012, topOff[2]);
+        strap.position.set(topOff[0], -(shinLen - cuffH) - 0.010, topOff[2]);
         sg.add(strap);
       } else if (shoesStyle === 'combat') {
-        const cuffRatio = 0.36;
+        const cuffRatio = 0.30;
         const cuffH = shinLen * cuffRatio;
         const shaftRadii = shinRadii.slice(3);
         const shaftOffs = shinOffs ? shinOffs.slice(3) : undefined;
         const shaftGeom = createTaperedLimbTube(
           shaftRadii,
           cuffH,
-          0.019,
-          1.12,
+          0.012,
+          1.05,
           20,
           0.006,
           shaftOffs,
@@ -2284,52 +2516,19 @@ export function buildExternalLowerGarments(options: {
         combatShaft.castShadow = true;
         sg.add(combatShaft);
 
-        const laceR = shaftRadii[0] * 1.12 + 0.020;
+        const laceR = shaftRadii[0] * 1.05 + 0.013;
         const laceOff = shaftOffs?.[shaftOffs.length - 1] ?? [0, 0, 0];
         for (let b = 0; b < 3; b++) {
-          const lace = new THREE.Mesh(new THREE.BoxGeometry(0.034, 0.005, 0.012), accentMat);
-          lace.position.set(laceOff[0], -shinLen + 0.035 + b * 0.034, laceOff[2] + laceR);
+          const lace = new THREE.Mesh(new THREE.BoxGeometry(0.028, 0.0045, 0.010), accentMat);
+          lace.position.set(laceOff[0], -shinLen + 0.028 + b * 0.028, laceOff[2] + laceR);
           sg.add(lace);
         }
       }
 
-      const createSculptedFootGeom = (
-        w: number,
-        len: number,
-        h: number,
-        bevel = 0.006,
-      ): THREE.BufferGeometry => {
-        const hw = w * 0.5;
-        const hl = len * 0.5;
-        const heelW = hw * 0.80;
-        const toeW = hw * 0.72;
-        const shape = new THREE.Shape();
-        shape.moveTo(0, -hl);
-        shape.bezierCurveTo(heelW * 0.9, -hl, hw, -hl * 0.45, hw, hl * 0.12);
-        shape.bezierCurveTo(hw, hl * 0.68, toeW * 0.92, hl, 0, hl);
-        shape.bezierCurveTo(-toeW * 0.92, hl, -hw, hl * 0.68, -hw, hl * 0.12);
-        shape.bezierCurveTo(-hw, -hl * 0.45, -heelW * 0.9, -hl, 0, -hl);
-
-        const depth = Math.max(0.006, h - bevel * 2);
-        const geom = new THREE.ExtrudeGeometry(shape, {
-          depth,
-          bevelEnabled: bevel > 0.0005,
-          bevelThickness: bevel,
-          bevelSize: bevel,
-          bevelSegments: 3,
-          curveSegments: 14,
-        });
-        // Rotate so shape Y (+hl front) maps to +Z and extruded Z maps to +Y
-        geom.rotateX(Math.PI / 2);
-        geom.translate(0, depth + bevel, 0);
-        geom.computeVertexNormals();
-        return geom;
-      };
-
       if (shoesStyle === 'sandals') {
-        const soleH = 0.018;
+        const soleH = 0.013;
         const baseSole = new THREE.Mesh(
-          createSculptedFootGeom(footW * 0.94, footLen * 0.94, soleH, 0.004),
+          createSoleGeom(footW * 0.94, footLen * 0.95, soleH),
           bootMat,
         );
         baseSole.position.set(footCx, yMin, footCz);
@@ -2337,55 +2536,80 @@ export function buildExternalLowerGarments(options: {
         fg.add(baseSole);
 
         for (const side of [-1, 1]) {
-          const thong = new THREE.Mesh(new THREE.BoxGeometry(0.014, 0.010, footLen * 0.52), accentMat);
-          thong.position.set(footCx + side * footW * 0.16, yMax * 0.62, footCz + footLen * 0.06);
+          const thong = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.007, footLen * 0.44), accentMat);
+          thong.position.set(footCx + side * footW * 0.16, yMin + soleH + 0.018, footCz + footLen * 0.05);
           thong.rotation.y = side * -0.22;
-          thong.rotation.x = 0.16;
+          thong.rotation.x = 0.18;
           fg.add(thong);
         }
       } else {
         const isSneaker = shoesStyle === 'sneakers';
         const isLoafer = shoesStyle === 'loafers';
-        const soleH = shoesStyle === 'combat' ? 0.024 : isSneaker ? 0.022 : 0.016;
+        const isTallOrCombat = shoesStyle === 'tall' || shoesStyle === 'combat';
+        const soleH = shoesStyle === 'combat' ? 0.017 : isSneaker ? 0.016 : 0.012;
 
         const outSole = new THREE.Mesh(
-          createSculptedFootGeom(footW * 0.98, footLen * 0.98, soleH, 0.004),
+          createSoleGeom(footW * 0.98, footLen * 0.98, soleH),
           soleMat,
         );
         outSole.position.set(footCx, yMin, footCz);
         outSole.castShadow = true;
         fg.add(outSole);
 
-        const upperH = Math.max(0.046, yMax - (yMin + soleH * 0.72));
+        const collarH = isTallOrCombat ? 0.088 : isSneaker ? 0.072 : 0.062;
+        const instepH = isTallOrCombat ? 0.062 : 0.054;
+        const toeH = shoesStyle === 'combat' ? 0.046 : 0.042;
         const vampUpper = new THREE.Mesh(
-          createSculptedFootGeom(footW * 0.90, footLen * 0.92, upperH, 0.009),
+          createSlopedShoeUpperGeom(
+            footCx,
+            yMin + soleH * 0.65,
+            footCz - footLen * 0.48,
+            footCz + footLen * 0.49,
+            footW * 0.96,
+            collarH,
+            instepH,
+            toeH,
+          ),
           bootMat,
         );
-        vampUpper.position.set(footCx, yMin + soleH * 0.72, footCz - footLen * 0.01);
         vampUpper.castShadow = true;
         fg.add(vampUpper);
 
-        const heelCollar = new THREE.Mesh(
-          new THREE.CylinderGeometry(ankleR * 0.94, ankleR * 1.00, 0.048, 20),
-          bootMat,
-        );
-        heelCollar.position.set(ankleOff[0], Math.max(0.008, yMax - 0.004), ankleOff[2] - 0.006);
-        fg.add(heelCollar);
+        if (isTallOrCombat) {
+          const ankleSleeve = new THREE.Mesh(
+            new THREE.CylinderGeometry(ankleR * 0.96, ankleR * 1.02, 0.040, 20),
+            bootMat,
+          );
+          ankleSleeve.position.set(ankleOff[0], yMin + soleH + collarH * 0.72, ankleOff[2] - 0.004);
+          fg.add(ankleSleeve);
+        }
 
         if (isSneaker) {
           for (const side of [-1, 1]) {
-            const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.006, 0.011, footLen * 0.42), accentMat);
-            stripe.position.set(footCx + side * (footW * 0.44), yMin + soleH + upperH * 0.42, footCz);
+            const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.005, 0.009, footLen * 0.36), accentMat);
+            stripe.position.set(footCx + side * (footW * 0.42), yMin + soleH + 0.020, footCz + 0.01);
             stripe.rotation.x = 0.14;
             fg.add(stripe);
           }
         } else if (isLoafer) {
-          const bar = new THREE.Mesh(new THREE.BoxGeometry(footW * 0.50, 0.008, 0.022), accentMat);
-          bar.position.set(footCx, yMax + 0.002, footCz + footLen * 0.04);
+          const bar = new THREE.Mesh(new THREE.BoxGeometry(footW * 0.48, 0.007, 0.018), accentMat);
+          bar.position.set(footCx, yMin + soleH + instepH * 0.78, footCz + footLen * 0.04);
           fg.add(bar);
         }
       }
     }
+  }
+
+  for (const partGroup of [
+    hipsPelvisPants,
+    leftThighPants,
+    rightThighPants,
+    leftShinPants,
+    rightShinPants,
+    leftFootBoot,
+    rightFootBoot,
+  ]) {
+    mergeGroupMeshesByMaterial(partGroup);
   }
 
   return {

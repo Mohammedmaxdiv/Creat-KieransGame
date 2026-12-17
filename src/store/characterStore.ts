@@ -4,6 +4,7 @@ import {
   BANGS_STYLES,
   BODY_PRESETS,
   BROW_EXPRESSIONS,
+  CHARACTER_PRESETS,
   DEFAULT_JOINTS,
   EYE_COLORS,
   EYE_EXPRESSIONS,
@@ -202,6 +203,7 @@ export const DEFAULT_CHARACTER_CONFIG: CharacterConfig = {
     hat: false,
     headphones: false,
     scarf: false,
+    earrings: false,
   },
 
   enabledParts: { ...DEFAULT_ENABLED_PARTS },
@@ -284,7 +286,7 @@ export function sanitizeCharacterConfig(
     eyeExpressionIntensity: safeNum(raw.eyeExpressionIntensity, 0.8, 0, 1),
     mouthExpressionIntensity: safeNum(raw.mouthExpressionIntensity, 0.35, 0, 1),
     browExpressionIntensity: safeNum(raw.browExpressionIntensity, 0.3, 0, 1),
-    outfitId: Math.round(safeNum(raw.outfitId, 0, 0, 9)),
+    outfitId: Math.round(safeNum(raw.outfitId, 0, 0, 11)),
     outfitColor: safeHex(raw.outfitColor, DEFAULT_CHARACTER_CONFIG.outfitColor),
     outfitAccentColor: safeHex(raw.outfitAccentColor, DEFAULT_CHARACTER_CONFIG.outfitAccentColor),
     pantsStyle: PANTS_STYLES.some((p) => p.id === raw.pantsStyle)
@@ -302,6 +304,7 @@ export function sanitizeCharacterConfig(
       hat: Boolean(raw.accessories?.hat),
       headphones: Boolean(raw.accessories?.headphones),
       scarf: Boolean(raw.accessories?.scarf),
+      earrings: Boolean(raw.accessories?.earrings),
     },
     enabledParts: {
       ...DEFAULT_ENABLED_PARTS,
@@ -429,6 +432,7 @@ interface CharacterStoreState {
   resetPartScales: () => void;
   setAccessories: (partial: Partial<CharacterConfig['accessories']>) => void;
   applyBodyPreset: (presetId: BodyPresetId) => void;
+  applyCharacterPreset: (presetId: string) => void;
   setActiveTab: (tab: EditorTabId) => void;
   setCameraPreset: (preset: CameraPresetId) => void;
   setAutoRotate: (value: boolean) => void;
@@ -537,7 +541,7 @@ export const useCharacterStore = create<CharacterStoreState>((set, get) => ({
     const nextConfig: CharacterConfig = {
       ...DEFAULT_CHARACTER_CONFIG,
       enabledParts: { ...DEFAULT_ENABLED_PARTS },
-      accessories: { glasses: false, hat: false, headphones: false, scarf: false },
+      accessories: { glasses: false, hat: false, headphones: false, scarf: false, earrings: false },
       joints: { ...DEFAULT_JOINTS },
     };
     queueAutoDraftSave(nextConfig, set, get);
@@ -739,6 +743,70 @@ export const useCharacterStore = create<CharacterStoreState>((set, get) => ({
     });
   },
 
+  applyCharacterPreset: (presetId) => {
+    const preset = CHARACTER_PRESETS.find((p) => p.id === presetId);
+    if (!preset) return;
+    const poseJoints =
+      preset.pose !== 'custom' ? { ...POSE_PRESETS[preset.pose] } : { ...DEFAULT_JOINTS };
+    const nextConfig: CharacterConfig = {
+      ...DEFAULT_CHARACTER_CONFIG,
+      name: preset.name,
+      gender: preset.gender,
+      bodyPreset: preset.bodyPreset,
+      height: preset.height,
+      weight: preset.weight,
+      shoulderWidth: preset.shoulderWidth,
+      waistWidth: preset.waistWidth,
+      faceShape: preset.faceShape,
+      skinColor: preset.skinColor,
+      eyeColor: preset.eyeColor,
+      hairStyle: preset.hairStyle,
+      bangsStyle: preset.bangsStyle,
+      hairColor: preset.hairColor,
+      hairLength: preset.hairLength,
+      hairVolume: preset.hairVolume,
+      showAhoge: preset.showAhoge,
+      outfitId: preset.outfitId,
+      outfitColor: preset.outfitColor,
+      outfitAccentColor: preset.outfitAccentColor,
+      pantsStyle: preset.pantsStyle,
+      pantsColor: preset.pantsColor,
+      shoesStyle: preset.shoesStyle,
+      shoesColor: preset.shoesColor,
+      sleeveStyle: preset.sleeveStyle,
+      showHarness: preset.showHarness,
+      accessories: { ...preset.accessories },
+      enabledParts: { ...FULL_ENABLED_PARTS },
+      pose: preset.pose,
+      joints: poseJoints,
+    };
+
+    const state = get();
+    const targetId = isInternetBaseModelId(state.activeOnlineModelId)
+      ? state.activeOnlineModelId!
+      : BLANK_WHITE_MODEL_ID;
+    writeActiveOnlineModelId(targetId);
+    queueAutoDraftSave(nextConfig, set, get);
+    set({
+      customModelUrl: null,
+      customModelName: null,
+      activeOnlineModelId: targetId,
+      useExternalOriginalHair: false,
+      useExternalOriginalOutfit: false,
+      externalColorOverrides: {
+        skin: true,
+        eyes: true,
+        hair: true,
+        outfit: true,
+        pants: true,
+        shoes: true,
+        accent: true,
+      },
+      config: nextConfig,
+      lastNotice: `تم تطبيق نموذج "${preset.name}" — يمكنك تعديل أي جزء بحرية`,
+    });
+  },
+
   setActiveTab: (activeTab) => set({ activeTab }),
   setCameraPreset: (cameraPreset) => set({ cameraPreset }),
   setAutoRotate: (autoRotate) => set({ autoRotate }),
@@ -880,6 +948,7 @@ export const useCharacterStore = create<CharacterStoreState>((set, get) => ({
         hat: Math.random() > 0.78,
         headphones: Math.random() > 0.74,
         scarf: Math.random() > 0.7,
+        earrings: Math.random() > 0.72,
       },
       enabledParts: { ...FULL_ENABLED_PARTS },
       pose,
